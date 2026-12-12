@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Car 4WD con Arduino: guía paso a paso</title>
+<meta name="description" content="Guía de montaje y cableado del kit Smart Car 4WD (ROBOT-4WD-IR, en la hoja ROBOT-4WD-OA) con Arduino UNO, L298N y sensores IR.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+<div class="wrap">
+<p><a href="../">← Todos los experimentos</a> · <a href="./">Ver la presentación con imágenes</a></p>
+<h1>Smart Car 4WD con Arduino: guía paso a paso</h1>
+<p class="lead">Armado mecánico, cableado y primeras pruebas del kit ROBOT-4WD-IR de TodoMicro (en la hoja de cableado figura como ROBOT-4WD-OA), un auto de cuatro ruedas que esquiva obstáculos con cuatro sensores infrarrojos. Para qué sirve cada pieza está explicado en la sección de piezas.</p>
+<nav class="toc" aria-label="Secciones"><ul><li><a href="#seguridad">Seguridad</a></li><li><a href="#kit">Qué trae</a></li><li><a href="#piezas">Piezas</a></li><li><a href="#herramientas">Herramientas</a></li><li><a href="#mecanico">Montaje</a></li><li><a href="#terminado">Dónde va cada cosa</a></li><li><a href="#cableado">Cableado</a></li><li><a href="#energia">Energía</a></li><li><a href="#codigo">Código oficial</a></li><li><a href="#ejemplos">Ejemplos extra</a></li><li><a href="#pruebas">Pruebas</a></li><li><a href="#calibrar">Calibrar IR</a></li><li><a href="#problemas">Problemas</a></li><li><a href="#fuentes">Fuentes</a></li></ul></nav>
+
+<div class="progress" role="status" aria-live="polite"><div class="row"><span id="ptext">Progreso: 0 de 0 pasos</span><button type="button" class="ghost" id="reset">Reiniciar tildes</button></div><progress id="pbar" value="0" max="1" aria-label="Progreso"></progress></div>
+
+<main id="contenido">
+<h2 id="seguridad">Seguridad: leé esto primero</h2>
+<div class="callout warn"><strong class="k">Ojo con las pilas 18650</strong>
+<ul>
+<li>Respetá el + y el − de cada pila al ponerlas en el portapilas. Cada posición está marcada.</li>
+<li>Nunca juntes el + con el − de las pilas o del portapilas con un cable o una herramienta metálica: un cortocircuito las calienta muy rápido. El portapilas por sí solo no protege.</li>
+<li>Es preferible usar pilas con circuito de protección, de buena marca, las tres iguales y con la misma carga.</li>
+<li>Cargalas con un cargador hecho para ion-litio 18650. En serie, cada celda puede quedar con distinta carga: cargalas de a una o con un cargador balanceado.</li>
+<li>Si una pila o un cable se calienta, huele raro o se hincha: apagá, sacá las pilas y no las uses más.</li>
+<li>Cuando cablees o subas el código, interruptor apagado.</li>
+</ul></div>
+<div class="callout"><strong class="k">Tres supuestos que tenés que comprobar</strong>
+<ul><li>El orden de los 4 sensores (IN1 a IN4) de izquierda a derecha no está en tu hoja: lo vas a verificar con la prueba de sensores.</li>
+<li>Qué lado del auto es el A (OUT1/OUT2) también depende de cómo los cablees: se verifica con la prueba de motores.</li>
+<li>El código oficial del kit se descarga de <a href="https://descargas.todomicro.com.ar/SOPORTE_TECNICO/CODIGO/ROBOT-4WD-IR/">la página de TodoMicro</a> (a esa página lleva el QR "CÓDIGO" de la hoja). Usa pines de sensores en otro orden que las etiquetas IN de la hoja: verificalo con la prueba de sensores.</li></ul></div>
+
+<h2 id="kit">Qué trae el kit</h2>
+<figure><img src="img/todomicro-contenido-kit.jpg" alt="Contenido del kit ROBOT-4WD-IR con cada pieza rotulada" style="width:100%;max-width:30rem;height:auto;display:block;margin:0 auto;border-radius:12px;background:#fff"><figcaption>Contenido del kit. Foto: <a href="https://www.todomicro.com.ar/2895-kit-chasis-infrarrojo-seguimiento-de-linea-motor-ruedas-y-portapila-para-robot-auto-4wd.html">TodoMicro</a>.</figcaption></figure>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Lista de piezas del kit"><table><thead><tr><th>Cant.</th><th>Pieza</th></tr></thead><tbody><tr><td>2</td><td>Chasis de acrílico transparente</td></tr><tr><td>8</td><td>Sujetadores (soportes) de acrílico</td></tr><tr><td>10</td><td>Tuercas M3</td></tr><tr><td>8</td><td>Tornillos M3×30</td></tr><tr><td>14</td><td>Tornillos M3×8</td></tr><tr><td>6</td><td>Separadores L30 (30 mm)</td></tr><tr><td>1</td><td>Interruptor</td></tr><tr><td>4</td><td>Ruedas</td></tr><tr><td>4</td><td>Motorreductores DC</td></tr><tr><td>4</td><td>Discos ranurados (rueda de velocidad)</td></tr><tr><td>1</td><td>Driver de motores L298N</td></tr><tr><td>1</td><td>Arduino UNO</td></tr><tr><td>1</td><td>Shield de sensores V5 para Arduino UNO</td></tr><tr><td>1</td><td>Detector infrarrojo de 4 canales HW-096</td></tr><tr><td>1</td><td>Adaptador (portapilas) para 3 baterías 18650</td></tr><tr><td>1</td><td>Cable USB A-B</td></tr><tr><td>10</td><td>Cables de conexión</td></tr><tr><td>10</td><td>Cables dupont hembra-hembra</td></tr><tr><td>12</td><td>Cables hembra-hembra para los sensores IR</td></tr></tbody></table></div>
+<p>Las pilas 18650 no figuran en la lista: conseguilas aparte.</p>
+<h2 id="piezas">Qué es cada pieza</h2>
+<div class="grid">
+<article class="card"><h3>Placas de acrílico</h3><p><span class="lab">Qué es:</span> El chasis: una placa inferior con ranuras y una superior, unidas por 6 separadores de bronce de 30 mm.</p><p><span class="lab">Su trabajo acá:</span> Sostienen todo: motores, placas electrónicas y pilas.</p><p><span class="lab">Dato:</span> Sacá la película protectora. Se raja si apretás de más.</p></article>
+<article class="card"><h3>Motorreductores TT (×4)</h3><p><span class="lab">Qué es:</span> Motor DC con caja reductora plástica 1:48 y doble eje (amarillos).</p><p><span class="lab">Su trabajo acá:</span> Cada uno mueve una rueda. Se conectan de a dos por lado.</p><p><span class="lab">Dato:</span> 3 a 6 V. Aprox. 90–120 RPM a 3 V y 200–250 RPM a 6 V, sin carga. Corriente trabado: 1,1 a 1,5 A (según tensión).</p></article>
+<article class="card"><h3>Soportes de motor (×8)</h3><p><span class="lab">Qué es:</span> Piezas de acrílico que se paran en las ranuras y sujetan cada motor entre dos.</p><p><span class="lab">Su trabajo acá:</span> Fijan los motores al chasis.</p><p><span class="lab">Dato:</span> Dos por motor, con 2 tornillos largos y tuercas.</p></article>
+<article class="card"><h3>Discos ranurados (×4)</h3><p><span class="lab">Qué es:</span> Discos de encoder con ranuras, van en el eje interior de cada motor.</p><p><span class="lab">Su trabajo acá:</span> Sirven para medir giro, pero solo con sensores ópticos de ranura, que este esquema no incluye.</p><p><span class="lab">Dato:</span> En este robot no se usan; quedan para ampliarlo.</p></article>
+<article class="card"><h3>Ruedas de goma (×4)</h3><p><span class="lab">Qué es:</span> Ruedas que se encajan en el eje exterior del motor.</p><p><span class="lab">Su trabajo acá:</span> Tracción en las cuatro ruedas.</p><p><span class="lab">Dato:</span> El eje tiene caras planas: alineá antes de empujar.</p></article>
+<article class="card"><h3>Arduino UNO</h3><p><span class="lab">Qué es:</span> La placa que lee los sensores y decide qué hacer.</p><p><span class="lab">Su trabajo acá:</span> El cerebro: corre el programa.</p><p><span class="lab">Dato:</span> Su USB sirve para cargar el código.</p></article>
+<article class="card"><h3>Sensor Shield V5.0</h3><p><span class="lab">Qué es:</span> Placa que se encaja sobre el UNO y saca cada pin en filas de 3: G, V, S.</p><p><span class="lab">Su trabajo acá:</span> Permite enchufar sensores y cables sin protoboard.</p><p><span class="lab">Dato:</span> G = tierra, V = alimentación, S = señal. El jumper SEL define si los pines V toman los 5 V del Arduino.</p></article>
+<article class="card"><h3>Driver L298N</h3><p><span class="lab">Qué es:</span> Módulo con doble puente H para manejar dos canales de motor.</p><p><span class="lab">Su trabajo acá:</span> Convierte las señales del Arduino en corriente para los motores, con sentido y velocidad.</p><p><span class="lab">Dato:</span> Entrada de motores de 5 a 35 V. Pierde unos 2 V en forma de calor. Tiene regulador de 5 V. Bornes: 12V, GND, 5V, OUT1–OUT4.</p></article>
+<article class="card"><h3>Módulo IR de 4 canales (HW-096)</h3><p><span class="lab">Qué es:</span> Cuatro cabezales con emisor y receptor infrarrojo, más una placa comparadora con 4 potenciómetros.</p><p><span class="lab">Su trabajo acá:</span> Detecta obstáculos por reflexión. Cada canal da LOW cuando ve algo.</p><p><span class="lab">Dato:</span> Alcance corto, ajustable con el potenciómetro; depende del color y el tamaño del objeto.</p></article>
+<article class="card"><h3>Portapilas 3×18650 e interruptor</h3><p><span class="lab">Qué es:</span> Soporte para tres pilas de litio 18650 en serie, con cables y un interruptor en el +.</p><p><span class="lab">Su trabajo acá:</span> Es la fuente de energía de todo el robot.</p><p><span class="lab">Dato:</span> 3,7 V nominales por pila: 11,1 V nominales y 12,6 V con carga completa.</p></article>
+<article class="card"><h3>Pilas 18650 (×3)</h3><p><span class="lab">Qué es:</span> Celdas de ion-litio recargables.</p><p><span class="lab">Su trabajo acá:</span> Alimentan el auto. No vienen en el kit: se compran aparte.</p><p><span class="lab">Dato:</span> Usá tres iguales y con la misma carga.</p></article>
+<article class="card"><h3>Tornillos, tuercas y separadores</h3><p><span class="lab">Qué es:</span> 8 tornillos M3×30 para los motores, 14 tornillos M3×8, 10 tuercas M3 y 6 separadores de bronce de 30 mm.</p><p><span class="lab">Su trabajo acá:</span> Unen el chasis.</p><p><span class="lab">Dato:</span> Los M3×30 atraviesan soporte, motor y soporte; los M3×8 fijan los separadores y las placas.</p></article>
+</div>
+
+<h2 id="herramientas">Herramientas</h2>
+<ul>
+<li>Destornillador Phillips chico (para los tornillos del chasis).</li>
+<li>Destornillador chico de punta plana, para los bornes de tornillo del L298N y de la shield, y para los potenciómetros azules.</li>
+<li>Pinza o alicate chico, para sujetar las tuercas.</li>
+<li>Una computadora con Arduino IDE (el cable USB A-B viene en el kit).</li>
+<li>Cables Dupont o similares, si el kit no trae suficientes.</li>
+<li>Precintos o cinta para ordenar el cableado.</li>
+<li>Soldador, solo si algún motor vino sin los cables soldados.</li>
+<li>Multímetro, opcional, para ver la tensión de las pilas.</li>
+</ul>
+
+<h2 id="mecanico">Montaje mecánico (5 pasos)</h2>
+<p>Seguí el orden de la hoja "Smart Car - 4WD" de tu kit.</p>
+<figure><img src="img/todomicro-chasis.png" alt="Hoja oficial de armado Smart Car 4WD en 5 pasos" style="width:100%;max-width:32rem;height:auto;display:block;margin:0 auto;border-radius:12px;background:#fff"><figcaption>Hoja de armado oficial. Imagen: TodoMicro.</figcaption></figure>
+<ol class="steps">
+<li><label class="chk"><input type="checkbox" data-id="m1"><span class="t">Colocar los soportes</span></label><div class="detail"><p>Sacá la película protectora de las piezas de acrílico (suele venir en las dos caras). Insertá los 8 soportes chicos, parados, en las ranuras de la placa inferior (la de adelante y atrás redondeados y agujeros anchos). Quedan de a pares: un par por motor.</p><p class="tip">Entran justos: empujá parejo con los dedos, sin golpear.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="m2"><span class="t">Colocar motores y discos</span></label><div class="detail"><p>Poné cada motor TT amarillo entre un par de soportes, con los cables hacia adentro (hacia el centro del chasis). Cada disco ranurado va en el eje del lado interior.</p><p class="tip">El lado izquierdo es la imagen espejo del derecho: los cables de los motores miran siempre hacia adentro.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="m3"><span class="t">Ajustar los motores</span></label><div class="detail"><p>Por cada motor, pasá 2 tornillos M3×30 a través de soporte, motor y soporte, y cerralos con sus tuercas del otro lado.</p><p class="tip">Apretá hasta que el motor no se mueva, y nada más: el acrílico se raja si lo forzás. Verificá que el eje gire libre.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="m4"><span class="t">Colocar las ruedas</span></label><div class="detail"><p>Empujá cada rueda de goma sobre el eje exterior del motor, alineando la forma plana del eje con la del agujero de la rueda, hasta el fondo.</p><p class="tip">Que la rueda no roce el soporte ni el disco; si roza, sacala un poco.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="m5"><span class="t">Montar la placa superior</span></label><div class="detail"><p>Pasá los cables de los motores hacia arriba antes de cerrar. Fijá los 6 separadores de bronce de 30 mm a la placa inferior, apoyá la placa superior encima y atornillá desde arriba y desde abajo.</p><p class="tip">Dejá cable de sobra para que llegue al L298N, sin que quede apretado entre las placas ni cerca de las ruedas.</p></div></li>
+</ol>
+
+<h2 id="terminado">Dónde va cada cosa</h2>
+<figure><img src="img/todomicro-robot-arriba.jpg" alt="Robot armado visto desde arriba" style="width:100%;max-width:26rem;height:auto;display:block;margin:0 auto;border-radius:12px;background:#fff"><figcaption>El robot terminado, visto desde arriba. Foto: <a href="https://www.todomicro.com.ar/2895-kit-chasis-infrarrojo-seguimiento-de-linea-motor-ruedas-y-portapila-para-robot-auto-4wd.html">TodoMicro</a>.</figcaption></figure>
+<ul>
+<li><b>Placa superior, de adelante hacia atrás:</b> portapilas de 3×18650 adelante, L298N en el medio y Arduino UNO con la Sensor Shield atrás. La placa comparadora del módulo IR va abajo, cerca del L298N.</li>
+<li><b>Interruptor:</b> en un costado del chasis.</li>
+<li><b>Sensores IR:</b> los 4 cabezales van en el borde delantero de la placa inferior, mirando hacia afuera: dos al centro, derecho hacia adelante, y uno en cada esquina, en diagonal hacia afuera.</li>
+<li><b>Cables:</b> los de los motores pasan entre las placas; los de los sensores van agrupados (en la foto, con espiral) hasta la shield.</li>
+</ul>
+<figure><img src="img/ilu-sensores-ubicacion.svg" alt="Dos sensores al centro mirando adelante y dos en las esquinas en diagonal hacia afuera" style="width:100%;max-width:36rem;height:auto;display:block;margin:0 auto;border-radius:12px;background:#0d1117"><figcaption>Ubicación de los sensores (esquema propio).</figcaption></figure>
+<h2 id="cableado">Cableado</h2>
+<figure><svg viewBox="0 0 600 720" role="img" aria-labelledby="dt dd" xmlns="http://www.w3.org/2000/svg">
+<title id="dt">Diagrama de cableado del Smart Car 4WD</title>
+<desc id="dd">Batería de 3 pilas 18650, interruptor y L298N; el L298N alimenta a los motores del lado A y del lado B y a la Sensor Shield del Arduino; la shield envía las señales IN1 a IN4 al L298N y conecta el módulo de sensores IR.</desc>
+<rect class="svgbox" x="20" y="20" width="230" height="64" rx="10"/><text class="svgt" x="135" y="48" text-anchor="middle">Batería 3×18650</text><text class="svgs" x="135" y="70" text-anchor="middle">en serie · 11,1 V nominal</text>
+<path class="lp" d="M135 84V124"/><text class="svgl" x="147" y="109">+</text>
+<rect class="svgbox" x="20" y="124" width="230" height="44" rx="10"/><text class="svgt" x="135" y="153" text-anchor="middle">Interruptor</text>
+<path class="lp" d="M135 168V220"/><text class="svgl" x="147" y="200">+ → borne 12V</text>
+<path class="lp" d="M250 52H290V196H200V220"/><text class="svgl" x="298" y="130">− → GND</text>
+<rect class="svgbox" x="20" y="220" width="230" height="200" rx="10"/><text class="svgt" x="135" y="252" text-anchor="middle">Driver L298N</text>
+<text class="svgs" x="135" y="282" text-anchor="middle">Bornes: 12V · GND · 5V</text><text class="svgs" x="135" y="308" text-anchor="middle">Salidas: OUT1 a OUT4</text>
+<text class="svgs" x="135" y="346" text-anchor="middle">Puentes ENA/ENB: puestos</text><text class="svgs" x="135" y="372" text-anchor="middle">Puente de 5V: puesto</text>
+<rect class="svgbox" x="350" y="220" width="230" height="80" rx="10"/><text class="svgt" x="465" y="252" text-anchor="middle">Motores lado A</text><text class="svgs" x="465" y="278" text-anchor="middle">2 motores en paralelo</text>
+<rect class="svgbox" x="350" y="340" width="230" height="80" rx="10"/><text class="svgt" x="465" y="372" text-anchor="middle">Motores lado B</text><text class="svgs" x="465" y="398" text-anchor="middle">2 motores en paralelo</text>
+<path class="lm" d="M250 262H350"/><text class="svgl" x="300" y="250" text-anchor="middle">OUT1·OUT2</text>
+<path class="lm" d="M250 382H350"/><text class="svgl" x="300" y="370" text-anchor="middle">OUT3·OUT4</text>
+<path class="lp" d="M70 420V520"/><text class="svgl" x="80" y="474">5V + GND</text>
+<path class="ls" d="M200 520V420"/><text class="svgl" x="210" y="456">IN1·IN2·IN3·IN4</text><text class="svgl" x="210" y="478">pines 11·10·6·5</text>
+<rect class="svgbox" x="20" y="520" width="230" height="130" rx="10"/><text class="svgt" x="135" y="560" text-anchor="middle">Arduino UNO</text><text class="svgs" x="135" y="586" text-anchor="middle">con Sensor Shield V5.0</text><text class="svgs" x="135" y="612" text-anchor="middle">encima</text>
+<rect class="svgbox" x="370" y="520" width="210" height="130" rx="10"/><text class="svgt" x="475" y="560" text-anchor="middle">Módulo IR</text><text class="svgs" x="475" y="586" text-anchor="middle">4 canales: IN1 a IN4</text><text class="svgs" x="475" y="612" text-anchor="middle">+ VCC y GND</text>
+<path class="ls" d="M250 585H370"/><text class="svgl" x="310" y="573" text-anchor="middle">G · V · 8·2·4·7</text>
+<text class="svgs" x="20" y="685">Línea sólida: energía · Punteada fina: señales · Punteada: motores</text>
+</svg><figcaption>Esquema propio, hecho a partir de la hoja ROBOT-4WD-OA. El esquema original es el que vale si hay diferencias.</figcaption></figure>
+<h3>Tabla de pines</h3>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Tabla de pines"><table><caption class="tip" style="text-align:left;padding:.5rem .7rem">Tal cual está impreso en la hoja de cableado.</caption><thead><tr><th>Desde</th><th>Hasta</th><th>Nota</th></tr></thead><tbody>
+<tr><td>Arduino pin 11</td><td>L298N <code>IN1</code></td><td>PWM, lado A</td></tr>
+<tr><td>Arduino pin 10</td><td>L298N <code>IN2</code></td><td>PWM, lado A</td></tr>
+<tr><td>Arduino pin 6</td><td>L298N <code>IN3</code></td><td>PWM, lado B</td></tr>
+<tr><td>Arduino pin 5</td><td>L298N <code>IN4</code></td><td>PWM, lado B</td></tr>
+<tr><td>Módulo IR <code>GND</code></td><td>Shield <code>G</code></td><td>tierra</td></tr>
+<tr><td>Módulo IR <code>VCC</code></td><td>Shield <code>V</code></td><td>5 V</td></tr>
+<tr><td>Módulo IR <code>IN4</code></td><td>Arduino pin 7</td><td>señal</td></tr>
+<tr><td>Módulo IR <code>IN3</code></td><td>Arduino pin 4</td><td>señal</td></tr>
+<tr><td>Módulo IR <code>IN2</code></td><td>Arduino pin 2</td><td>señal</td></tr>
+<tr><td>Módulo IR <code>IN1</code></td><td>Arduino pin 8</td><td>señal</td></tr>
+</tbody></table></div>
+<h3>Pasos de cableado</h3>
+<ol class="steps">
+<li><label class="chk"><input type="checkbox" data-id="e1"><span class="t">Todo apagado</span></label><div class="detail"><p>Interruptor en apagado y pilas fuera del portapilas (o sin conectar). Cablear con corriente es la forma más fácil de quemar algo.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e2"><span class="t">Cables de los motores al L298N</span></label><div class="detail"><p>En cada lado, uní los dos motores en paralelo: los cables del mismo color (o la misma posición) de los dos motores juntos. Lado A a los bornes <code>OUT1</code> y <code>OUT2</code>; lado B a <code>OUT3</code> y <code>OUT4</code>. Ajustá los tornillos de los bornes y tirá suave de cada cable para ver que no se salga.</p><p class="tip">Si después un lado gira al revés, se arregla intercambiando esos dos cables.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e3"><span class="t">Alimentación al L298N</span></label><div class="detail"><p>Cable <b>+</b> del portapilas al interruptor, y del interruptor al borne <code>12V</code> del L298N. Cable <b>−</b> del portapilas al borne <code>GND</code>.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e4"><span class="t">5V y GND del L298N a la shield</span></label><div class="detail"><p>Del borne <code>5V</code> y del <code>GND</code> del L298N van dos cables (rojo y marrón en el esquema) al borne de alimentación de la Sensor Shield. Cuidá no invertirlos.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e5"><span class="t">Shield sobre el Arduino</span></label><div class="detail"><p>Encajá la Sensor Shield V5.0 sobre el Arduino UNO, con todos los pines alineados y sin doblar ninguno.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e6"><span class="t">Señales de control: shield a L298N</span></label><div class="detail"><p>Un cable desde el pin <code>S</code> de cada uno de estos pines hasta la entrada del L298N: pin 11 → <code>IN1</code>, pin 10 → <code>IN2</code>, pin 6 → <code>IN3</code>, pin 5 → <code>IN4</code>. Dejá puestos los puentes de <code>ENA</code> y <code>ENB</code>.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e7"><span class="t">Módulo de sensores IR</span></label><div class="detail"><p><code>GND</code> del módulo a una <code>G</code> y <code>VCC</code> a una <code>V</code> de la shield (cualquier fila libre). Luego las señales a los pines <code>S</code>: <code>IN1</code> → 8, <code>IN2</code> → 2, <code>IN3</code> → 4, <code>IN4</code> → 7.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="e8"><span class="t">Revisión final</span></label><div class="detail"><p>Antes de poner las pilas: ¿polaridad del + y − correcta? ¿Ningún hilito de cobre suelto? ¿Nada de metal tocando placas desnudas? ¿Todos los cables sujetos? Recién ahí poné las pilas, con la polaridad que marca el portapilas.</p></div></li>
+</ol>
+
+<h2 id="energia">Energía y seguridad eléctrica</h2>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Tensiones"><table><thead><tr><th>Dato</th><th>Valor</th></tr></thead><tbody>
+<tr><td>3 pilas 18650 en serie</td><td>11,1 V nominales; 12,6 V con carga completa</td></tr>
+<tr><td>Caída del L298N</td><td>Aprox. 2 V o más, según la corriente</td></tr>
+<tr><td>Motores TT</td><td>3 a 6 V</td></tr>
+<tr><td>Tensión que llega al motor a máxima velocidad</td><td>Aprox. 9 a 10 V</td></tr>
+</tbody></table></div>
+<ul>
+<li>A velocidad máxima, los motores recibirían más de lo que soportan. Por eso el ejemplo limita la velocidad con <code>VEL = 150</code> de 255. Es una estimación: si los motores se calientan mucho, bajá el número.</li>
+<li>El regulador de 5 V del L298N, con su puente puesto, vale hasta unos 12 V de entrada. Con pilas recién cargadas (12,6 V) estás apenas por encima de ese valor: es lo habitual en este tipo de kits, pero si el L298N se calienta de más, bajá la velocidad y revisá su temperatura.</li>
+<li>Los puentes de ENA y ENB se dejan puestos: así el driver siempre está habilitado y la velocidad se controla con PWM en las entradas IN.</li>
+<li>El L298N se calienta por diseño; no lo cubras.</li>
+</ul>
+
+<h2 id="codigo">Código oficial del kit</h2>
+<p>El QR "CÓDIGO" de la hoja de cableado lleva a <a href="https://descargas.todomicro.com.ar/SOPORTE_TECNICO/CODIGO/ROBOT-4WD-IR/">la página de descargas de TodoMicro</a>, donde está el zip <code>ROBOT-4WD-IR.zip</code> con el programa (<code>code.ino</code>), la hoja de armado y el esquema.</p>
+<figure><img src="img/todomicro-esquema.png" alt="Esquema de cableado oficial del kit ROBOT-4WD-OA, con la tabla de pines y el código QR" style="width:100%;max-width:42rem;height:auto;display:block;margin:0 auto;border-radius:12px;background:#fff"><figcaption>Esquema oficial del kit. Imagen: TodoMicro.</figcaption></figure>
+<div class="callout warn"><strong class="k">Le falta una librería</strong>El programa empieza con <code>#include &lt;infrarrojo.h&gt;</code>, pero esa librería <b>no viene en el zip</b>. Pedísela a TodoMicro (el vendedor), o reemplazá su uso por <code>digitalRead</code>, como se muestra más abajo. Sin una de las dos cosas, el Arduino IDE da error al compilar.</div>
+<h3>Qué hace el programa</h3>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Pines del código oficial"><table><thead><tr><th>En el código</th><th>Pin Arduino</th><th>Entrada del L298N (según la hoja)</th></tr></thead><tbody>
+<tr><td><code>motor1</code></td><td>5</td><td><code>IN4</code></td></tr>
+<tr><td><code>motor1a</code></td><td>6</td><td><code>IN3</code></td></tr>
+<tr><td><code>motor2</code></td><td>10</td><td><code>IN2</code></td></tr>
+<tr><td><code>motor2a</code></td><td>11</td><td><code>IN1</code></td></tr>
+</tbody></table></div>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Lógica del código oficial"><table><thead><tr><th>Si los sensores leen…</th><th>El auto…</th></tr></thead><tbody>
+<tr><td><code>sen1</code> y <code>sen2</code> en 1</td><td>avanza recto</td></tr>
+<tr><td><code>sen1</code> y <code>sen2</code> en 0</td><td>se detiene</td></tr>
+<tr><td><code>sen3</code> en 1</td><td>gira a la derecha</td></tr>
+<tr><td><code>sen4</code> en 1</td><td>gira a la izquierda</td></tr>
+</tbody></table></div>
+<p>La velocidad está fija en <code>velocidadBaja = 80</code> (de 255). Además, imprime el estado de los 4 sensores en el Monitor Serie a 9600.</p>
+<div class="callout"><strong class="k">Los números de sensor no coinciden con las etiquetas IN</strong>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Sensores: código frente a hoja"><table><thead><tr><th>Pin Arduino</th><th>En el código</th><th>En la hoja (módulo IR)</th></tr></thead><tbody>
+<tr><td>2</td><td><code>sen1</code></td><td><code>IN2</code></td></tr>
+<tr><td>4</td><td><code>sen2</code></td><td><code>IN3</code></td></tr>
+<tr><td>7</td><td><code>sen3</code></td><td><code>IN4</code></td></tr>
+<tr><td>8</td><td><code>sen4</code></td><td><code>IN1</code></td></tr>
+</tbody></table></div>
+<p>Cableá como dice la hoja y después verificá con la prueba de sensores (Monitor Serie) qué cabezal es cuál. Si el auto gira para el lado equivocado, intercambiá los pines en el código.</p></div>
+<h3>Si no conseguís <code>infrarrojo.h</code></h3>
+<p>Cada sensor da un 0 o un 1 en su pin, así que se puede leer directo:</p>
+<div class="codehead"><h3>Reemplazo con digitalRead</h3><button type="button" class="ghost" data-copy="sk0b">Copiar código</button></div><pre tabindex="0"><code id="sk0b">// En lugar de #include &lt;infrarrojo.h&gt; y los objetos infrarrojo:
+const int SEN1 = 2, SEN2 = 4, SEN3 = 7, SEN4 = 8;
+
+// en setup():
+pinMode(SEN1, INPUT); pinMode(SEN2, INPUT);
+pinMode(SEN3, INPUT); pinMode(SEN4, INPUT);
+
+// en loop(), en vez de senX.lectura(VALOR):
+estadosen1 = digitalRead(SEN1);
+estadosen2 = digitalRead(SEN2);
+estadosen3 = digitalRead(SEN3);
+estadosen4 = digitalRead(SEN4);</code></pre>
+<details><summary>Ver el código oficial completo (code.ino)</summary>
+<div class="codehead"><h3>code.ino (TodoMicro)</h3><button type="button" class="ghost" data-copy="sk0">Copiar código</button></div><pre tabindex="0"><code id="sk0">#include &lt;infrarrojo.h&gt; // libreria para los sensores IR
+
+int motor1 =  5;   // pin para el primer motor V(-)
+int motor1a =  6;  // pin para el primer motor V(+)
+int motor2 =  10;  // pin para el segundo motor V(+)
+int motor2a =  11; // pin para el segundo motor V(-)
+
+// Configuración física de los sensores IR
+infrarrojo sen1(2); // pin del sensor 1
+infrarrojo sen2(4); // pin del sensor 2
+infrarrojo sen3(7); // pin del sensor 3
+infrarrojo sen4(8); // pin del sensor 4
+
+int VALOR; // variable para el valor de cada sensor
+int estadosen1, estadosen2, estadosen3, estadosen4;
+
+void setup() {
+  pinMode(motor1, OUTPUT);  
+  pinMode(motor1a, OUTPUT);
+  pinMode(motor2, OUTPUT);  
+  pinMode(motor2a, OUTPUT);
+  Serial.begin(9600);
+}
+
+void loop() {
+  Serial.print("\n Leyendo estado de sensores: \n");
+
+  // Leer el estado de cada sensor
+  estadosen1 = sen1.lectura(VALOR);
+  estadosen2 = sen2.lectura(VALOR);
+  estadosen3 = sen3.lectura(VALOR);
+  estadosen4 = sen4.lectura(VALOR);
+
+  // Mostrar el estado de cada sensor en el monitor serial
+  Serial.print(estadosen1);
+  Serial.print(estadosen2);
+  Serial.print(estadosen3);
+  Serial.print(estadosen4);
+  
+  // Configurar velocidad baja
+  int velocidadBaja = 80; // Ajuste de velocidad lenta
+
+  // Movimiento del robot según los estados de los sensores
+  if((estadosen1 == 1) &amp;&amp; (estadosen2 == 1)) {
+    // Avanza recto
+    analogWrite(motor1, 0);
+    analogWrite(motor1a, velocidadBaja);
+    analogWrite(motor2, velocidadBaja);
+    analogWrite(motor2a, 0);
+  } else if((estadosen1 == 0) &amp;&amp; (estadosen2 == 0)) {
+    // Detener el robot
+    analogWrite(motor1, 0);
+    analogWrite(motor1a, 0);
+    analogWrite(motor2, 0);
+    analogWrite(motor2a, 0);
+  } else if(estadosen3 == 1) {
+    // Gira a la derecha
+    analogWrite(motor1, 0);
+    analogWrite(motor1a, velocidadBaja);
+    analogWrite(motor2, 0);
+    analogWrite(motor2a, 0);
+  } else if(estadosen4 == 1) {
+    // Gira a la izquierda
+    analogWrite(motor1, 0);
+    analogWrite(motor1a, 0);
+    analogWrite(motor2, velocidadBaja);
+    analogWrite(motor2a, 0);
+  } else if((estadosen1 == 0) &amp;&amp; (estadosen2 == 0) &amp;&amp; (estadosen3 == 0) &amp;&amp; (estadosen4 == 0)) {
+    // Todos los sensores en blanco, el carro se detiene
+    analogWrite(motor1, 0);
+    analogWrite(motor1a, 0);
+    analogWrite(motor2, 0);
+    analogWrite(motor2a, 0);
+  }
+}
+</code></pre></details>
+<ol class="steps">
+<li><label class="chk"><input type="checkbox" data-id="k1"><span class="t">Instalar el Arduino IDE</span></label><div class="detail"><p>Descargalo desde la página oficial de Arduino e instalalo. Elegí <b>Herramientas → Placa → Arduino UNO</b> y el puerto USB.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="k2"><span class="t">Subir con el interruptor apagado</span></label><div class="detail"><p>Subí el programa con USB, interruptor apagado, y con las ruedas en el aire si el programa mueve los motores.</p></div></li>
+</ol>
+<h2 id="ejemplos">Ejemplos extra (opcionales)</h2>
+<p>Estos programas los escribí yo con los pines de la hoja. No necesitan ninguna librería. Sirven para probar sensores y motores por separado, o como alternativa al código oficial.</p>
+<div class="codehead"><h3>Prueba de sensores (ejemplo)</h3><button type="button" class="ghost" data-copy="sk1">Copiar código</button></div><pre tabindex="0"><code id="sk1">// PRUEBA de sensores IR (ejemplo de esta guia). Abri el Monitor Serie a 9600.
+// Acerca la mano a cada cabezal y mira que canal cambia a 0 (= obstaculo).
+const uint8_t IR[4] = {8, 2, 4, 7};  // IN1, IN2, IN3, IN4 del modulo
+
+void setup() {
+  Serial.begin(9600);
+  for (uint8_t i = 0; i &lt; 4; i++) pinMode(IR[i], INPUT);
+}
+
+void loop() {
+  for (uint8_t i = 0; i &lt; 4; i++) {
+    Serial.print("IN");
+    Serial.print(i + 1);
+    Serial.print("=");
+    Serial.print(digitalRead(IR[i]));
+    Serial.print("  ");
+  }
+  Serial.println();
+  delay(200);
+}
+</code></pre>
+<div class="codehead"><h3>Prueba de motores (ejemplo)</h3><button type="button" class="ghost" data-copy="sk2">Copiar código</button></div><pre tabindex="0"><code id="sk2">// PRUEBA de motores (ejemplo de esta guia). RUEDAS EN EL AIRE.
+// Cada lado gira hacia "adelante" 2 s, para 1 s, y luego el otro lado.
+const uint8_t IN1 = 11, IN2 = 10, IN3 = 6, IN4 = 5;
+const uint8_t VEL = 150;
+
+void setup() {
+  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+}
+
+void parar() {
+  analogWrite(IN1, 0); analogWrite(IN2, 0);
+  analogWrite(IN3, 0); analogWrite(IN4, 0);
+}
+
+void loop() {
+  parar(); delay(1000);
+  analogWrite(IN1, VEL); delay(2000);   // lado A (OUT1/OUT2)
+  parar(); delay(1000);
+  analogWrite(IN3, VEL); delay(2000);   // lado B (OUT3/OUT4)
+}
+</code></pre>
+<div class="codehead"><h3>Programa para esquivar obstáculos (ejemplo)</h3><button type="button" class="ghost" data-copy="sk3">Copiar código</button></div><pre tabindex="0"><code id="sk3">// EJEMPLO escrito para esta guia: NO es el codigo oficial del kit.
+// El codigo oficial se descarga de TodoMicro (ver la guia).
+// Placa: Arduino UNO. Sensor IR en LOW = hay obstaculo.
+// Supuesto: lado A (OUT1/OUT2) = izquierda, lado B (OUT3/OUT4) = derecha,
+// y los sensores IN1..IN4 estan ordenados de izquierda a derecha.
+// Si en tu auto no es asi, intercambia los valores (ver la guia).
+
+// Driver L298N (ENA/ENB con sus puentes puestos: velocidad por PWM en IN1..IN4)
+const uint8_t IN1 = 11;  // lado A
+const uint8_t IN2 = 10;  // lado A
+const uint8_t IN3 = 6;   // lado B
+const uint8_t IN4 = 5;   // lado B
+
+// Modulo IR de 4 canales
+const uint8_t IR1 = 8;   // IN1 del modulo
+const uint8_t IR2 = 2;   // IN2
+const uint8_t IR3 = 4;   // IN3
+const uint8_t IR4 = 7;   // IN4
+
+// Con 3 pilas 18650 el L298N entrega ~9-10 V a motores de 3-6 V:
+// por eso la velocidad se limita (0..255). Bajala si los motores se calientan.
+const uint8_t VEL = 150;
+const uint16_t T_ATRAS = 400;  // ms marcha atras
+const uint16_t T_GIRO  = 450;  // ms giro de escape
+
+// v: -255..255. Positivo = adelante. Si un lado va al reves,
+// invertí los dos cables de ese lado en OUT1/OUT2 (o OUT3/OUT4).
+void ladoA(int v) {
+  v = constrain(v, -255, 255);
+  analogWrite(IN1, v &gt; 0 ? v : 0);
+  analogWrite(IN2, v &lt; 0 ? -v : 0);
+}
+void ladoB(int v) {
+  v = constrain(v, -255, 255);
+  analogWrite(IN3, v &gt; 0 ? v : 0);
+  analogWrite(IN4, v &lt; 0 ? -v : 0);
+}
+void mover(int a, int b) { ladoA(a); ladoB(b); }
+bool obstaculo(uint8_t pin) { return digitalRead(pin) == LOW; }
+
+void setup() {
+  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  pinMode(IR1, INPUT);  pinMode(IR2, INPUT);
+  pinMode(IR3, INPUT);  pinMode(IR4, INPUT);
+  mover(0, 0);
+  delay(2000);  // tiempo para soltar el auto en el piso
+}
+
+void loop() {
+  bool izq = obstaculo(IR1) || obstaculo(IR2);
+  bool der = obstaculo(IR3) || obstaculo(IR4);
+
+  if (!izq &amp;&amp; !der) {
+    mover(VEL, VEL);                 // camino libre: adelante
+  } else if (izq &amp;&amp; der) {
+    mover(-VEL, -VEL); delay(T_ATRAS);  // bloqueado: atras y giro
+    mover(VEL, -VEL);  delay(T_GIRO);
+  } else if (izq) {
+    mover(VEL, -VEL); delay(80);     // obstaculo a la izquierda: gira a la derecha
+  } else {
+    mover(-VEL, VEL); delay(80);     // obstaculo a la derecha: gira a la izquierda
+  }
+}
+</code></pre>
+
+<h2 id="pruebas">Primeras pruebas</h2>
+<ol class="steps">
+<li><label class="chk"><input type="checkbox" data-id="t1"><span class="t">Subir el programa</span></label><div class="detail"><p>Con el interruptor apagado, conectá el Arduino por USB. En el Arduino IDE elegí <b>Herramientas → Placa → Arduino UNO</b> y el puerto. Subí primero la prueba de sensores o la de motores (más abajo). Si los motores van a moverse, con el auto en el aire.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="t2"><span class="t">Ruedas en el aire</span></label><div class="detail"><p>Levantá el auto sobre un frasco o una caja, de modo que las 4 ruedas giren sin tocar nada. Mantené las manos y los cables lejos de las ruedas.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="t3"><span class="t">Probar cada lado</span></label><div class="detail"><p>Prendé el interruptor y subí la prueba de motores: primero gira el lado A y después el B. Ambas ruedas del lado tienen que girar hacia adelante. Si un lado gira al revés, apagá e intercambiá sus dos cables en el borne OUT.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="t4"><span class="t">Probar los sensores</span></label><div class="detail"><p>Subí la prueba de sensores, abrí el Monitor Serie a 9600 y pasá la mano frente a cada cabezal para saber cuál es cuál.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="t5"><span class="t">Cargar el programa de ejemplo</span></label><div class="detail"><p>Subilo con el auto en el aire, verificá que gire hacia el lado correcto al acercar la mano, y recién entonces apoyalo en el piso.</p></div></li>
+</ol>
+
+<h2 id="calibrar">Calibrar los sensores IR</h2>
+<ol class="steps">
+<li><label class="chk"><input type="checkbox" data-id="c1"><span class="t">Alimentá los sensores</span></label><div class="detail"><p>Con USB conectado, los cabezales reciben 5V por la shield y cada canal tiene un LED indicador.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="c2"><span class="t">Ajustá cada canal</span></label><div class="detail"><p>Poné un objeto claro (una hoja blanca) a la distancia a la que querés detectar. Con un destornillador chico, girá el potenciómetro azul de ese canal hasta que el LED se encienda justo. Horario aumenta el alcance, antihorario lo reduce. Alejá el objeto: el LED debe apagarse.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="c3"><span class="t">Probá con un objeto oscuro</span></label><div class="detail"><p>Los objetos negros o mates reflejan poco infrarrojo y se detectan a menos distancia. Es normal; no subas el ajuste al máximo para compensarlo.</p></div></li>
+<li><label class="chk"><input type="checkbox" data-id="c4"><span class="t">Probá con luz de ambiente</span></label><div class="detail"><p>El sol directo puede disparar falsas detecciones. Probá bajo la luz donde lo vas a usar y, si hace falta, bajá la sensibilidad.</p></div></li>
+</ol>
+
+<h2 id="problemas">Si algo falla</h2>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Problemas y soluciones"><table><thead><tr><th>Síntoma</th><th>Qué revisar</th></tr></thead><tbody>
+<tr><th scope="row">No enciende nada</th><td>Interruptor en ON; polaridad de las pilas; pilas cargadas; cables de 12V y GND bien ajustados en el L298N.</td></tr><tr><th scope="row">Se reinicia o los motores tiemblan</th><td>Pilas con poca carga o malos contactos del portapilas. Probá con pilas cargadas y revisá los cables de alimentación.</td></tr><tr><th scope="row">Un lado gira al revés</th><td>Apagá y intercambiá los dos cables de ese lado en OUT1/OUT2 (o OUT3/OUT4).</td></tr><tr><th scope="row">Los dos lados van marcha atrás</th><td>Intercambiá los cables en ambos lados, o invertí el signo en el código.</td></tr><tr><th scope="row">Un lado no gira</th><td>Cables en los bornes OUT; cables de IN a los pines correctos; puente ENA o ENB puesto.</td></tr><tr><th scope="row">Un motor no gira</th><td>Cable flojo en la unión en paralelo, o rueda/disco rozando el soporte.</td></tr><tr><th scope="row">El sensor siempre detecta</th><td>Bajá el potenciómetro; evitá sol directo; revisá que el cabezal no apunte al piso ni a una pieza del chasis.</td></tr><tr><th scope="row">El sensor nunca detecta</th><td>Subí el potenciómetro; recordá que lo negro se detecta menos; revisá G, V y la señal del canal.</td></tr><tr><th scope="row">Esquiva hacia el lado equivocado</th><td>El orden de sensores o de lados es distinto al supuesto. Con la prueba de sensores, intercambiá los pines IR1–IR4 en el código, o los lados A/B.</td></tr><tr><th scope="row">Error: infrarrojo.h no encontrado</th><td>La librería no viene en el zip oficial. Pedísela a TodoMicro o usá el reemplazo con <code>digitalRead</code> de la sección de código.</td></tr><tr><th scope="row">No sube el programa</th><td>Placa Arduino UNO y puerto correctos; cable USB que transmita datos; shield bien asentada.</td></tr><tr><th scope="row">El L298N se calienta</th><td>Es normal que caliente: el chip pierde energía en forma de calor. Bajá VEL, revisá que no haya ruedas trabadas.</td></tr><tr><th scope="row">Pila o cable caliente, olor, hinchazón</th><td>Apagá, sacá las pilas y no las uses más.</td></tr>
+</tbody></table></div>
+
+<h2 id="fuentes">Fuentes</h2>
+<ul>
+<li><a href="https://www.todomicro.com.ar/2895-kit-chasis-infrarrojo-seguimiento-de-linea-motor-ruedas-y-portapila-para-robot-auto-4wd.html">Página del kit ROBOT-4WD-IR, lista de piezas y fotos (TodoMicro)</a></li>
+<li><a href="https://descargas.todomicro.com.ar/SOPORTE_TECNICO/CODIGO/ROBOT-4WD-IR/">Código oficial, hoja de armado y esquema (TodoMicro)</a></li>
+<li><a href="https://abra-electronics.com/electromechanical/motors/gear-motors/plastic-gearmotors/mot-205-1-48-geared-dc-motor-with-20cm-wires.html">Motor TT 1:48 (Abra Electronics)</a></li>
+<li><a href="https://www.adafruit.com/product/3777">Motor TT 3–6 V (Adafruit)</a></li>
+<li><a href="https://make.cs.umass.edu/uc/l298n.html">L298N: pines, jumpers y caída de tensión (UMass)</a></li>
+<li><a href="https://www.hibit.dev/posts/89/how-to-use-the-l298n-motor-driver-module">L298N: guía de uso (HiBit)</a></li>
+<li><a href="https://docs.sunfounder.com/projects/sf-components/en/latest/component_l298n_module.html">L298N (SunFounder)</a></li>
+<li><a href="https://protosupplies.com/product/sensor-shield-v5-0/">Sensor Shield V5.0 (ProtoSupplies)</a></li>
+<li><a href="https://arduino.roadplanner.ru/datasheets/SensorShieldv5.pdf">Sensor Shield V5.0, hoja de datos</a></li>
+<li><a href="https://www.makerstore.com.au/product/robo-4way4chan-track-mod/">Módulo IR de 4 canales (Maker Store)</a></li>
+<li><a href="https://robojax.com/tutorial_view.php?id=47&amp;lang=en">Módulo IR de 4 canales con código de ejemplo (Robojax)</a></li>
+<li><a href="https://kapycad.com/en/academy/standards/battery-holders">Portapilas de 18650 (KapyCAD)</a></li>
+<li><a href="https://www.candlepowerforums.com/threads/protected-18650-in-series-safe.197823/">18650 protegidas en serie (Candle Power Forums)</a></li>
+<li><a href="https://econo-robot.com/shop/en/kit/101-smart-car-4wd-chassis.html">Chasis Smart Car 4WD (Econo Robot)</a></li>
+</ul>
+</main>
+<footer><p>Hecho por Grok Bot el 12 de diciembre de 2026, para Ona. Las especificaciones salen de las fuentes de arriba: variá según el fabricante.</p><p><a href="#contenido">Volver arriba</a> · <a href="../">Todos los experimentos</a> · <a href="./">Presentación</a></p></footer>
+</div>
+<script>
+(function(){
+  var KEY="experiments:smart-car-4wd:v1";
+  var boxes=[].slice.call(document.querySelectorAll("input[data-id]"));
+  var saved={};
+  try{saved=JSON.parse(localStorage.getItem(KEY)||"{}");}catch(e){saved={};}
+  function update(){
+    var done=boxes.filter(function(b){return b.checked;}).length;
+    document.getElementById("ptext").textContent="Progreso: "+done+" de "+boxes.length+" pasos";
+    var p=document.getElementById("pbar");p.max=boxes.length;p.value=done;
+    var o={};boxes.forEach(function(b){if(b.checked)o[b.getAttribute("data-id")]=1;});
+    try{localStorage.setItem(KEY,JSON.stringify(o));}catch(e){}
+  }
+  boxes.forEach(function(b){
+    b.checked=!!saved[b.getAttribute("data-id")];
+    b.addEventListener("change",update);
+    b.addEventListener("keydown",function(ev){if(ev.key==="Enter"){ev.preventDefault();b.click();}});
+  });
+  document.getElementById("reset").addEventListener("click",function(){boxes.forEach(function(b){b.checked=false;});update();});
+  [].slice.call(document.querySelectorAll("button[data-copy]")).forEach(function(btn){
+    btn.addEventListener("click",function(){
+      var el=document.getElementById(btn.getAttribute("data-copy"));
+      var txt=el.textContent;var old=btn.textContent;
+      function ok(){btn.textContent="¡Copiado!";setTimeout(function(){btn.textContent=old;},1800);}
+      function fallback(){var r=document.createRange();r.selectNodeContents(el);var s=window.getSelection();s.removeAllRanges();s.addRange(r);try{document.execCommand("copy");ok();}catch(e){btn.textContent="Seleccionado: copiá con Ctrl+C";}}
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(ok,fallback);}else{fallback();}
+    });
+  });
+  update();
+})();
+</script>
+</body>
+</html>
