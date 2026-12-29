@@ -1,14 +1,49 @@
-/// Entrada WASM del juego. El agente de juego reemplaza `Game` / `update`.
-/// El stub actual solo instala la demo del motor (cubo lit) y reenvía frames.
+/// Entrada WASM del juego: valle, Toki 3ª persona, salto, eco, HUD.
 namespace ecos.game
 
-/// Estado del juego (vacío por ahora — listo para Toki / valle / eco).
+priv const WALK: f32 = 4.25
+priv const SPRINT: f32 = 7.15
+priv const JUMP_V: f32 = 5.75
+priv const GRAVITY: f32 = 16.8
+priv const ECHO_NEAR: f32 = 4.2
+priv const ECHO_HOLD: f32 = 0.42
+priv const CAM_DIST: f32 = 5.9
+priv const CAM_PITCH_MIN: f32 = -0.08
+priv const CAM_PITCH_MAX: f32 = 0.95
+
+/// Estado del juego (Toki / valle / eco).
 struct Game {
     engine: ecos.engine.Engine
     input: ecos.engine.Input
     keys_down: u32
     last_beep: Option<ecos.engine.Beep>
     last_hud: str
+    valley: Valley
+    toki: Toki
+    pos_x: f32
+    pos_y: f32
+    pos_z: f32
+    yaw: f32
+    orbit_yaw: f32
+    orbit_pitch: f32
+    vel_y: f32
+    grounded: bool
+    coyote: f32
+    jump_buffer: f32
+    space_held: f32
+    echo_armed: bool
+    echo_age: f32
+    ring_age: f32
+    ring_active: bool
+    bark_cool: f32
+    touch_mode: u32
+    touch_ox: f32
+    touch_oy: f32
+    stick_x: f32
+    stick_y: f32
+    css_w: f32
+    css_h: f32
+    speed: f32
 }
 
 /// Marcador de cdylib / wasm (el host JS no lo llama).
@@ -16,21 +51,321 @@ pub fn root(_flag: u32) -> u32 { 1u32 }
 
 fn Game.new() -> Game {
     let engine = ecos.engine.Engine.new()
-    engine.install_stub_demo()
+    let valley = Valley.install(mut engine)
+    let toki = Toki.spawn(mut engine)
+    let sx: f32 = 0.0
+    let sz: f32 = 8.0
+    let sy = valley.height(engine, sx, sz)
+    Toki.set_pose(mut engine, toki, math.Vec3.new(sx, sy, sz), 0.0, 0.0, 0.0, false)
+    engine.set_hud("Ecos (Blood) — WASD mover · Shift correr · Espacio saltar · E / espacio largo eco · Arrastrá para mirar")
+    engine.set_camera(ecos.engine.Camera {
+        eye: math.Vec3.new(sx, sy + 2.8, sz + 6.0),
+        target: math.Vec3.new(sx, sy + 1.2, sz),
+        up: math.Vec3.Y,
+        fov_y: 0.94,
+        z_near: 0.1,
+        z_far: 200.0,
+    })
     Game {
         engine,
         input: ecos.engine.Input.empty(),
         keys_down: 0u32,
         last_beep: .None,
-        last_hud: "Stub Ecos — cubo Lambert (Blood)",
+        last_hud: "Ecos (Blood) — valle de prueba",
+        valley,
+        toki,
+        pos_x: sx,
+        pos_y: sy,
+        pos_z: sz,
+        yaw: 0.0,
+        orbit_yaw: 0.0,
+        orbit_pitch: 0.28,
+        vel_y: 0.0,
+        grounded: true,
+        coyote: 0.10,
+        jump_buffer: 0.0,
+        space_held: 0.0,
+        echo_armed: false,
+        echo_age: 3.0,
+        ring_age: 2.0,
+        ring_active: false,
+        bark_cool: 1.0,
+        touch_mode: 0u32,
+        touch_ox: 0.0,
+        touch_oy: 0.0,
+        stick_x: 0.0,
+        stick_y: 0.0,
+        css_w: 800.0,
+        css_h: 600.0,
+        speed: 0.0,
     }
 }
 
-/// Aquí el agente de juego pondrá movimiento, cámara 3ª persona, eco, HUD, etc.
+fn approach(a: f32, b: f32, k: f32, dt: f32) -> f32 {
+    a + (b - a) * (0.0 - std.f32.exp(-k * dt) + 1.0)
+}
+
+fn wrap_pi(a: f32) -> f32 {
+    std.f32.atan2(std.f32.sin(a), std.f32.cos(a))
+}
+
+fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn Game.trigger_echo(mut g: Game) {
+    if g.bark_cool < 0.42 { return }
+    g.bark_cool = 0.0
+    g.ring_active = true
+    g.ring_age = 0.0
+    let hy = g.valley.height(g.engine, g.pos_x, g.pos_z)
+    g.engine.set_visible(g.valley.ring, true)
+    g.engine.set_transform(g.valley.ring, ecos.engine.Transform {
+        position: math.Vec3.new(g.pos_x, hy + 0.12, g.pos_z),
+        rotation: math.Quat.IDENTITY,
+        scale: math.Vec3.new(0.35, 0.06, 0.35),
+    })
+    g.engine.play_beep(ecos.engine.Beep { freq_hz: 620.0, dur_s: 0.14, gain: 0.22 })
+
+    let dx = g.valley.objective_x - g.pos_x
+    let dz = g.valley.objective_z - g.pos_z
+    let dist = std.f32.sqrt(dx * dx + dz * dz)
+    if dist <= ECHO_NEAR && !g.valley.revealed {
+        g.valley.revealed = true
+        g.engine.set_material(g.valley.objective, g.valley.mat_revealed)
+        g.engine.set_material(g.valley.objective_core, g.valley.mat_revealed)
+        g.engine.play_beep(ecos.engine.Beep { freq_hz: 880.0, dur_s: 0.18, gain: 0.18 })
+    }
+}
+
+fn Game.update_ring(mut g: Game, dt: f32) {
+    if !g.ring_active { return }
+    g.ring_age += dt
+    let f = clamp_f(g.ring_age / 0.98, 0.0, 1.0)
+    let size = 0.35 + 3.4 * (1.0 - (1.0 - f) * (1.0 - f))
+    let hy = g.valley.height(g.engine, g.pos_x, g.pos_z)
+    g.engine.set_transform(g.valley.ring, ecos.engine.Transform {
+        position: math.Vec3.new(g.pos_x, hy + 0.12, g.pos_z),
+        rotation: math.Quat.IDENTITY,
+        scale: math.Vec3.new(size, 0.05, size),
+    })
+    if f >= 1.0 {
+        g.ring_active = false
+        g.engine.set_visible(g.valley.ring, false)
+    }
+}
+
+fn Game.apply_touch(mut g: Game) {
+    // Controles táctiles: izquierda = stick virtual, derecha = órbita de cámara.
+    if !g.input.pointer_down {
+        g.touch_mode = 0u32
+        g.stick_x = 0.0
+        g.stick_y = 0.0
+        return
+    }
+    let x = g.input.pointer_x
+    let y = g.input.pointer_y
+    if g.touch_mode == 0u32 {
+        if x < g.css_w * 0.42 {
+            g.touch_mode = 1u32
+            g.touch_ox = x
+            g.touch_oy = y
+        } else {
+            g.touch_mode = 2u32
+            g.touch_ox = x
+            g.touch_oy = y
+        }
+    }
+    if g.touch_mode == 1u32 {
+        let dx = (x - g.touch_ox) / 70.0
+        let dy = (g.touch_oy - y) / 70.0
+        g.stick_x = clamp_f(dx, -1.0, 1.0)
+        g.stick_y = clamp_f(dy, -1.0, 1.0)
+    } else if g.touch_mode == 2u32 {
+        let dx = x - g.touch_ox
+        let dy = y - g.touch_oy
+        g.orbit_yaw -= clamp_f(dx, -40.0, 40.0) * 0.0055
+        g.orbit_pitch = clamp_f(g.orbit_pitch + clamp_f(dy, -40.0, 40.0) * 0.0055, CAM_PITCH_MIN, CAM_PITCH_MAX)
+        g.orbit_yaw = wrap_pi(g.orbit_yaw)
+        g.touch_ox = x
+        g.touch_oy = y
+    }
+}
+
+fn Game.motion(mut g: Game, dt: f32) {
+    let run = ecos.engine.Input.key_down(g.input, ecos.engine.KEY_SHIFT)
+    let mx = clamp_f(g.input.move_x + g.stick_x, -1.0, 1.0)
+    let my = clamp_f(g.input.move_y + g.stick_y, -1.0, 1.0)
+    let mag = std.f32.sqrt(mx * mx + my * my)
+    let gain = if run { SPRINT } else { WALK }
+    let nx_in = if mag > 1.0 { mx / mag } else { mx }
+    let ny_in = if mag > 1.0 { my / mag } else { my }
+    let c = std.f32.cos(g.orbit_yaw)
+    let s = std.f32.sin(g.orbit_yaw)
+    let wish_x = (nx_in * c - ny_in * s) * gain
+    let wish_z = (-nx_in * s - ny_in * c) * gain
+
+    let ox = g.pos_x
+    let oz = g.pos_z
+    if std.f32.abs(wish_x) + std.f32.abs(wish_z) > 0.01 {
+        let nx = ox + wish_x * dt
+        let nz = oz + wish_z * dt
+        // Bounds suaves del valle.
+        if std.f32.abs(nx) < 30.0 && std.f32.abs(nz) < 30.0 {
+            g.pos_x = nx
+            g.pos_z = nz
+        } else {
+            if std.f32.abs(nx) < 30.0 { g.pos_x = nx }
+            if std.f32.abs(nz) < 30.0 { g.pos_z = nz }
+        }
+        let dx = g.pos_x - ox
+        let dz = g.pos_z - oz
+        g.speed = std.f32.sqrt(dx * dx + dz * dz) / dt
+        if g.speed > 0.06 {
+            let target = std.f32.atan2(-dx, -dz)
+            let delta = wrap_pi(target - g.yaw)
+            g.yaw = wrap_pi(g.yaw + delta * (0.0 - std.f32.exp(-16.0 * dt) + 1.0))
+        }
+    } else {
+        g.speed = 0.0
+    }
+
+    let floor_y = g.valley.height(g.engine, g.pos_x, g.pos_z)
+    if g.grounded && g.pos_y - floor_y > 0.24 {
+        g.grounded = false
+    }
+    if g.grounded {
+        g.coyote = 0.10
+    } else {
+        g.coyote = clamp_f(g.coyote - dt, 0.0, 1.0)
+    }
+    if g.jump_buffer > 0.0 && g.coyote > 0.0 {
+        g.vel_y = JUMP_V
+        g.grounded = false
+        g.coyote = 0.0
+        g.jump_buffer = 0.0
+    }
+    g.jump_buffer = clamp_f(g.jump_buffer - dt, 0.0, 1.0)
+    if !g.grounded {
+        g.vel_y -= GRAVITY * dt
+        g.pos_y += g.vel_y * dt
+        if g.pos_y <= floor_y && g.vel_y <= 0.0 {
+            g.pos_y = floor_y
+            g.vel_y = 0.0
+            g.grounded = true
+        } else if g.pos_y < floor_y {
+            g.pos_y = floor_y
+        }
+    } else {
+        g.pos_y = floor_y
+    }
+}
+
+fn Game.update_camera(mut g: Game) {
+    let aim_x = g.pos_x - std.f32.sin(g.orbit_yaw) * 0.35
+    let aim_y = g.pos_y + 1.26
+    let aim_z = g.pos_z - std.f32.cos(g.orbit_yaw) * 0.35
+    let cp = std.f32.cos(g.orbit_pitch)
+    let dx = std.f32.sin(g.orbit_yaw) * cp
+    let dy = std.f32.sin(g.orbit_pitch)
+    let dz = std.f32.cos(g.orbit_yaw) * cp
+    let eye_x = aim_x + dx * CAM_DIST
+    let eye_y = aim_y + dy * CAM_DIST
+    let eye_z = aim_z + dz * CAM_DIST
+    let floor_cam = g.valley.height(g.engine, eye_x, eye_z) + 0.2
+    let ey = if eye_y < floor_cam { floor_cam } else { eye_y }
+    g.engine.set_camera(ecos.engine.Camera {
+        eye: math.Vec3.new(eye_x, ey, eye_z),
+        target: math.Vec3.new(aim_x, aim_y, aim_z),
+        up: math.Vec3.Y,
+        fov_y: 0.94,
+        z_near: 0.1,
+        z_far: 200.0,
+    })
+}
+
+fn Game.update_hud(mut g: Game) {
+    let dx = g.valley.objective_x - g.pos_x
+    let dz = g.valley.objective_z - g.pos_z
+    let dist = std.f32.sqrt(dx * dx + dz * dz)
+    let near = dist <= ECHO_NEAR
+    let estado = if g.valley.revealed {
+        "Eco revelado ✓"
+    } else if near {
+        "¡Cerca! Pulsá E (o mantení Espacio)"
+    } else {
+        "Buscá el eco en el valle"
+    }
+    let meters = dist.to_i64()
+    let text = "Ecos — $estado · ~${meters} m · WASD/stick · E eco · Espacio salto"
+    g.engine.set_hud(text)
+}
+
 fn Game.update(mut g: Game, info: ecos.engine.FrameInfo) {
-    let _ = info
-    let _ = g.input
-    // Intencional: sin lógica de juego todavía.
+    let dt = if info.dt > 0.05 { 0.05 } else if info.dt < 0.001 { 0.001 } else { info.dt }
+    g.css_w = info.css_w
+    g.css_h = info.css_h
+    g.bark_cool += dt
+    g.echo_age += dt
+
+    g.apply_touch()
+
+    // Salto: Space (pressed). Eco: E, o Space mantenido.
+    if ecos.engine.Input.key_pressed(g.input, ecos.engine.KEY_SPACE) {
+        g.jump_buffer = 0.14
+        g.space_held = 0.0
+        g.echo_armed = true
+    }
+    if ecos.engine.Input.key_down(g.input, ecos.engine.KEY_SPACE) {
+        g.space_held += dt
+        if g.echo_armed && g.space_held >= ECHO_HOLD {
+            g.echo_armed = false
+            g.trigger_echo()
+        }
+    } else {
+        g.space_held = 0.0
+        g.echo_armed = false
+    }
+    if ecos.engine.Input.key_pressed(g.input, ecos.engine.KEY_E) {
+        g.trigger_echo()
+    }
+    // Tap táctil corto en la zona inferior = salto; largo = eco (si no estamos en stick/look).
+    if g.input.interact && g.input.pointer_y > g.css_h * 0.78 {
+        g.jump_buffer = 0.14
+    }
+
+    // Substeps para no atravesar el suelo.
+    let steps_f = dt * 70.0
+    let steps = if steps_f < 1.0 { 1u64 } else { steps_f.to_u64() }
+    let steps_c = if steps > 8u64 { 8u64 } else { steps }
+    let sub = dt / steps_c.to_f32()
+    for _ in 0..steps_c {
+        g.motion(sub)
+    }
+
+    g.update_ring(dt)
+
+    // Objetivo flota un poco.
+    let oy = g.valley.height(g.engine, g.valley.objective_x, g.valley.objective_z)
+    let bob = 1.55 + 0.1 * std.f32.sin(info.time * 1.8)
+    g.engine.set_transform(g.valley.objective, ecos.engine.Transform {
+        position: math.Vec3.new(g.valley.objective_x, oy + bob, g.valley.objective_z),
+        rotation: math.Quat.from_rotation_y(info.time * 0.6),
+        scale: math.Vec3.new(0.55, 0.95, 0.18),
+    })
+
+    let speed01 = clamp_f(g.speed / SPRINT, 0.0, 1.0)
+    Toki.set_pose(
+        mut g.engine,
+        g.toki,
+        math.Vec3.new(g.pos_x, g.pos_y, g.pos_z),
+        g.yaw,
+        info.time,
+        speed01,
+        !g.grounded,
+    )
+    g.update_camera()
+    g.update_hud()
 }
 
 const KEY: std.hot.BoxKey<Game> = std.hot.box_key<Game>()
@@ -92,7 +427,6 @@ pub fn ecos_pointer(h: u64, kind: u32, x: f32, y: f32, _id: u32) {
 }
 
 /// Codifica un frame BWGL en `out`. Devuelve bytes escritos (o necesarios).
-/// Tras el frame, `ecos_take_beep` / `ecos_hud_len` leen efectos colaterales.
 @export("ecos_frame")
 pub fn ecos_frame(
     h: u64,
@@ -117,7 +451,6 @@ pub fn ecos_frame(
     if !fout.hud.is_empty() {
         g.last_hud = fout.hud
     }
-    // Limpia edges de teclas tras el frame.
     g.input.keys_pressed = 0u32
     g.input.keys_released = 0u32
     g.input.interact = false
@@ -127,7 +460,6 @@ pub fn ecos_frame(
     n
 }
 
-/// Escribe freq/dur/gain del beep pendiente en `out[0..3]`. Lo consume.
 @export("ecos_take_beep")
 pub fn ecos_take_beep(h: u64, mut out: [f32]) -> u32 {
     let (lease, g) = open(h)
@@ -145,7 +477,6 @@ pub fn ecos_take_beep(h: u64, mut out: [f32]) -> u32 {
     n
 }
 
-/// Copia el HUD UTF-8 a `out`; devuelve bytes escritos.
 @export("ecos_hud")
 pub fn ecos_hud(h: u64, mut out: [u8]) -> u32 {
     let (lease, g) = open(h)

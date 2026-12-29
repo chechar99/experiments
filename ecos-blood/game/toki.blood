@@ -1,0 +1,122 @@
+/// Toki armado con primitivas (colores del original Ecos de la Sierra).
+/// Snout apunta a −Z local; yaw mundo rota el root.
+namespace ecos.game
+
+/// Piezas móviles mínimas (root + patas para un bobbing simple).
+struct Toki {
+    root: ecos.engine.ObjectId
+    body: ecos.engine.ObjectId
+    head: ecos.engine.ObjectId
+    leg_fl: ecos.engine.ObjectId
+    leg_fr: ecos.engine.ObjectId
+    leg_bl: ecos.engine.ObjectId
+    leg_br: ecos.engine.ObjectId
+    tail: ecos.engine.ObjectId
+    collar: ecos.engine.ObjectId
+}
+
+fn toki_trs(x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32) -> ecos.engine.Transform {
+    ecos.engine.Transform {
+        position: math.Vec3.new(x, y, z),
+        rotation: math.Quat.IDENTITY,
+        scale: math.Vec3.new(sx, sy, sz),
+    }
+}
+
+fn toki_part(
+    mut e: ecos.engine.Engine,
+    parent: ecos.engine.ObjectId,
+    mesh: ecos.engine.MeshId,
+    mat: ecos.engine.MaterialId,
+    t: ecos.engine.Transform,
+) -> ecos.engine.ObjectId {
+    let id = e.spawn(parent, t)
+    e.set_mesh(id, mesh)
+    e.set_material(id, mat)
+    id
+}
+
+fn Toki.spawn(mut e: ecos.engine.Engine) -> Toki {
+    // ginger #bf693b, caramel #db8d52, ivory #ffeedd, teal #126b6c, brass #d19c49, nose #352a2a
+    let ginger = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.749, 0.412, 0.231)))
+    let caramel = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.859, 0.553, 0.322)))
+    let ivory = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(1.0, 0.933, 0.831)))
+    let teal = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.071, 0.420, 0.424)))
+    let brass = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.820, 0.612, 0.286)))
+    let nose = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.208, 0.165, 0.165)))
+    let dark = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.400, 0.212, 0.180)))
+
+    let box = e.create_box(1.0, 1.0, 1.0)
+    let sphere = e.create_sphere(0.5, 8u32)
+    let cyl = e.create_cylinder(0.5, 1.0, 8u32)
+    let cone = e.create_cone(0.5, 1.0, 6u32)
+
+    let root = e.spawn(ecos.engine.OBJECT_NONE, toki_trs(0.0, 0.0, 0.0, 1.0, 1.0, 1.0))
+
+    // Torso (brisket → haunch), centrado ~y=0.72
+    let body = toki_part(mut e, root, box, ginger, toki_trs(0.0, 0.72, 0.02, 0.42, 0.38, 0.95))
+    // Vientre más claro
+    let _ = toki_part(mut e, body, box, ivory, toki_trs(0.0, -0.35, -0.05, 0.7, 0.35, 0.75))
+    // Cabeza
+    let head = toki_part(mut e, root, box, caramel, toki_trs(0.0, 1.12, -0.48, 0.34, 0.30, 0.42))
+    let _ = toki_part(mut e, head, box, ivory, toki_trs(0.0, -0.25, -0.35, 0.55, 0.35, 0.45))
+    let _ = toki_part(mut e, head, sphere, nose, toki_trs(0.0, -0.05, -0.52, 0.22, 0.16, 0.18))
+    // Orejas
+    let _ = toki_part(mut e, head, cone, dark, toki_trs(-0.22, 0.28, 0.05, 0.28, 0.35, 0.18))
+    let _ = toki_part(mut e, head, cone, dark, toki_trs(0.22, 0.28, 0.05, 0.28, 0.35, 0.18))
+    // Ojos
+    let _ = toki_part(mut e, head, sphere, teal, toki_trs(-0.14, 0.08, -0.35, 0.12, 0.10, 0.08))
+    let _ = toki_part(mut e, head, sphere, teal, toki_trs(0.14, 0.08, -0.35, 0.12, 0.10, 0.08))
+    // Collar + chapita
+    let collar = toki_part(mut e, root, cyl, teal, toki_trs(0.0, 0.95, -0.28, 0.38, 0.08, 0.38))
+    let _ = toki_part(mut e, collar, box, brass, toki_trs(0.0, -0.6, -0.55, 0.35, 0.45, 0.12))
+    // Patas
+    let leg_fl = toki_part(mut e, root, cyl, caramel, toki_trs(-0.14, 0.28, -0.28, 0.12, 0.55, 0.12))
+    let leg_fr = toki_part(mut e, root, cyl, caramel, toki_trs(0.14, 0.28, -0.28, 0.12, 0.55, 0.12))
+    let leg_bl = toki_part(mut e, root, cyl, ginger, toki_trs(-0.15, 0.30, 0.32, 0.14, 0.58, 0.14))
+    let leg_br = toki_part(mut e, root, cyl, ginger, toki_trs(0.15, 0.30, 0.32, 0.14, 0.58, 0.14))
+    // Cola
+    let tail = toki_part(mut e, root, box, ginger, toki_trs(0.0, 0.85, 0.55, 0.12, 0.14, 0.45))
+
+    Toki {
+        root,
+        body,
+        head,
+        leg_fl,
+        leg_fr,
+        leg_bl,
+        leg_br,
+        tail,
+        collar,
+    }
+}
+
+fn Toki.set_pose(
+    mut e: ecos.engine.Engine,
+    toki: Toki,
+    pos: math.Vec3,
+    yaw: f32,
+    time: f32,
+    speed01: f32,
+    airborne: bool,
+) {
+    e.set_transform(toki.root, ecos.engine.Transform {
+        position: pos,
+        rotation: math.Quat.from_rotation_y(yaw),
+        scale: math.Vec3.ONE,
+    })
+    // Bobbing simple de patas / cola (sin esqueleto real).
+    let gait = if airborne { 0.0 } else { speed01 }
+    let swing = std.f32.sin(time * 10.0) * 0.12 * gait
+    let lift = std.f32.abs(std.f32.sin(time * 10.0)) * 0.06 * gait
+    e.set_transform(toki.leg_fl, toki_trs(-0.14, 0.28 + lift, -0.28 + swing, 0.12, 0.55, 0.12))
+    e.set_transform(toki.leg_fr, toki_trs(0.14, 0.28 + lift, -0.28 - swing, 0.12, 0.55, 0.12))
+    e.set_transform(toki.leg_bl, toki_trs(-0.15, 0.30 + lift * 0.8, 0.32 - swing, 0.14, 0.58, 0.14))
+    e.set_transform(toki.leg_br, toki_trs(0.15, 0.30 + lift * 0.8, 0.32 + swing, 0.14, 0.58, 0.14))
+    let wag = std.f32.sin(time * 8.0) * (0.08 + 0.25 * gait)
+    e.set_transform(toki.tail, ecos.engine.Transform {
+        position: math.Vec3.new(0.0, 0.85, 0.55),
+        rotation: math.Quat.from_rotation_y(wag),
+        scale: math.Vec3.new(0.12, 0.14, 0.45),
+    })
+}

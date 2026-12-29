@@ -1,0 +1,334 @@
+/// Valle de prueba: heightmap + proxy visual + árboles/rocas + objetivo de eco.
+/// Usa solo la API pública de `ecos.engine` (stubs incluidos).
+namespace ecos.game
+
+priv const TERRAIN_RES: u32 = 33u32
+priv const TERRAIN_SIZE: f32 = 64.0
+priv const PROXY_N: u32 = 8u32
+
+/// Handles de escena que el update necesita cada frame.
+struct Valley {
+    terrain: ecos.engine.TerrainId
+    ground_mesh: ecos.engine.MeshId
+    tree_trunk_mesh: ecos.engine.MeshId
+    tree_leaf_mesh: ecos.engine.MeshId
+    rock_mesh: ecos.engine.MeshId
+    mat_grass: ecos.engine.MaterialId
+    mat_dirt: ecos.engine.MaterialId
+    mat_rock: ecos.engine.MaterialId
+    mat_trunk: ecos.engine.MaterialId
+    mat_leaf: ecos.engine.MaterialId
+    mat_hidden: ecos.engine.MaterialId
+    mat_revealed: ecos.engine.MaterialId
+    mat_ring: ecos.engine.MaterialId
+    objective: ecos.engine.ObjectId
+    objective_core: ecos.engine.ObjectId
+    ring: ecos.engine.ObjectId
+    objective_x: f32
+    objective_z: f32
+    revealed: bool
+}
+
+fn hash01(x: f32, z: f32) -> f32 {
+    let h = std.f32.sin(x * 127.1 + z * 311.7) * 43758.5453
+    h - std.f32.floor(h)
+}
+
+fn smooth01(a: f32, b: f32, v: f32) -> f32 {
+    let t = (v - a) / (b - a)
+    let u = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    u * u * (3.0 - 2.0 * u)
+}
+
+fn mix_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Altura analítica tipo sierra (valle + lomas + ruido suave).
+fn sierra_height(x: f32, z: f32) -> f32 {
+    let ridge = 5.5 * std.f32.exp(-(((x + 22.0) / 14.0) * ((x + 22.0) / 14.0) + ((z + 14.0) / 18.0) * ((z + 14.0) / 18.0)))
+    let foothills = 2.8 * smooth01(20.0, 36.0, std.f32.abs(x)) + 2.0 * smooth01(18.0, 34.0, -z)
+    let grass = 1.15
+        + 0.38 * std.f32.sin(0.11 * x + 0.04 * z)
+        + 0.32 * std.f32.sin(0.13 * z - 0.09 * x)
+        + 0.55 * hash01(std.f32.floor(x * 0.08), std.f32.floor(z * 0.08))
+    grass + ridge + foothills
+}
+
+fn fill_heightmap() -> Vec<f32> {
+    let n = TERRAIN_RES.to_u64()
+    let samples = Vec.with_capacity<f32>(n * n)
+    let half = TERRAIN_SIZE * 0.5
+    let step = TERRAIN_SIZE / (TERRAIN_RES.to_f32() - 1.0)
+    for jz in 0..n {
+        for jx in 0..n {
+            let x = -half + jx.to_f32() * step
+            let z = -half + jz.to_f32() * step
+            // Samples normalizados: height_scale = 1, offset = 0 → altura mundo directa.
+            samples.push(sierra_height(x, z))
+        }
+    }
+    samples
+}
+
+fn trs(pos: math.Vec3, yaw: f32, sx: f32, sy: f32, sz: f32) -> ecos.engine.Transform {
+    ecos.engine.Transform {
+        position: pos,
+        rotation: math.Quat.from_rotation_y(yaw),
+        scale: math.Vec3.new(sx, sy, sz),
+    }
+}
+
+fn spawn_mesh(
+    mut e: ecos.engine.Engine,
+    parent: ecos.engine.ObjectId,
+    mesh: ecos.engine.MeshId,
+    mat: ecos.engine.MaterialId,
+    t: ecos.engine.Transform,
+) -> ecos.engine.ObjectId {
+    let id = e.spawn(parent, t)
+    e.set_mesh(id, mesh)
+    e.set_material(id, mat)
+    id
+}
+
+/// Primer objeto vivo: sumidero del bug del stub que rota `objects[0]`.
+fn spawn_spin_sink(mut e: ecos.engine.Engine) {
+    let mesh = e.create_box(0.05, 0.05, 0.05)
+    let mat = e.create_material(ecos.engine.MaterialDesc.unlit(ecos.engine.Color.rgb(1.0, 0.0, 1.0)))
+    let id = e.spawn(
+        ecos.engine.OBJECT_NONE,
+        trs(math.Vec3.new(0.0, -50.0, 0.0), 0.0, 0.05, 0.05, 0.05),
+    )
+    e.set_mesh(id, mesh)
+    e.set_material(id, mat)
+    e.set_visible(id, false)
+}
+
+fn place_proxy_tiles(
+    mut e: ecos.engine.Engine,
+    terrain: ecos.engine.TerrainId,
+    mesh: ecos.engine.MeshId,
+    mat_grass: ecos.engine.MaterialId,
+    mat_dirt: ecos.engine.MaterialId,
+) {
+    let n = PROXY_N.to_u64()
+    let cell = TERRAIN_SIZE / PROXY_N.to_f32()
+    let half = TERRAIN_SIZE * 0.5
+    for jz in 0..n {
+        for jx in 0..n {
+            let x = -half + (jx.to_f32() + 0.5) * cell
+            let z = -half + (jz.to_f32() + 0.5) * cell
+            let h = e.terrain_height(terrain, x, z)
+            let mat = if h > 3.2 { mat_dirt } else { mat_grass }
+            let _ = spawn_mesh(
+                mut e,
+                ecos.engine.OBJECT_NONE,
+                mesh,
+                mat,
+                trs(math.Vec3.new(x, h * 0.5, z), 0.0, cell * 0.98, h + 0.05, cell * 0.98),
+            )
+        }
+    }
+}
+
+fn place_trees(
+    mut e: ecos.engine.Engine,
+    terrain: ecos.engine.TerrainId,
+    trunk_m: ecos.engine.MeshId,
+    leaf_m: ecos.engine.MeshId,
+    mat_trunk: ecos.engine.MaterialId,
+    mat_leaf: ecos.engine.MaterialId,
+) {
+    let spots: [f32] = [
+        -8.0, 6.0, 1.0,
+        10.0, 4.0, 0.85,
+        -14.0, -6.0, 1.1,
+        6.0, -10.0, 0.9,
+        -4.0, -14.0, 1.05,
+        16.0, 8.0, 0.8,
+        -18.0, 10.0, 1.15,
+        12.0, -16.0, 0.95,
+        -10.0, 16.0, 1.0,
+        4.0, 14.0, 0.88,
+    ]
+    let i: u64 = 0
+    while i + 2u64 < spots.len() {
+        let x = spots[i]
+        let z = spots[i + 1u64]
+        let s = spots[i + 2u64]
+        let y = e.terrain_height(terrain, x, z)
+        let trunk = spawn_mesh(
+            mut e,
+            ecos.engine.OBJECT_NONE,
+            trunk_m,
+            mat_trunk,
+            trs(math.Vec3.new(x, y + 0.55 * s, z), 0.2 * s, 0.22 * s, 1.1 * s, 0.22 * s),
+        )
+        let _ = trunk
+        let _ = spawn_mesh(
+            mut e,
+            ecos.engine.OBJECT_NONE,
+            leaf_m,
+            mat_leaf,
+            trs(math.Vec3.new(x, y + 1.55 * s, z), -0.3 * s, 1.4 * s, 1.6 * s, 1.4 * s),
+        )
+        i += 3u64
+    }
+}
+
+fn place_rocks(
+    mut e: ecos.engine.Engine,
+    terrain: ecos.engine.TerrainId,
+    mesh: ecos.engine.MeshId,
+    mat: ecos.engine.MaterialId,
+) {
+    let spots: [f32] = [
+        3.0, 2.0, 0.7,
+        -6.0, -3.0, 0.9,
+        9.0, -5.0, 0.55,
+        -12.0, 5.0, 1.1,
+        1.5, -8.0, 0.65,
+        14.0, 2.0, 0.8,
+        -2.0, 11.0, 0.75,
+        7.0, 12.0, 0.5,
+    ]
+    let i: u64 = 0
+    while i + 2u64 < spots.len() {
+        let x = spots[i]
+        let z = spots[i + 1u64]
+        let s = spots[i + 2u64]
+        let y = e.terrain_height(terrain, x, z)
+        let _ = spawn_mesh(
+            mut e,
+            ecos.engine.OBJECT_NONE,
+            mesh,
+            mat,
+            trs(math.Vec3.new(x, y + 0.28 * s, z), 0.4 * s, 0.7 * s, 0.55 * s, 0.6 * s),
+        )
+        i += 3u64
+    }
+}
+
+fn Valley.install(mut e: ecos.engine.Engine) -> Valley {
+    spawn_spin_sink(mut e)
+
+    e.set_settings(ecos.engine.RenderSettings {
+        clear: ecos.engine.Color.rgb(0.52, 0.70, 0.90),
+        shadows: .Blob,
+        tonemap: .None,
+        bloom: false,
+        fog: ecos.engine.Fog {
+            enabled: true,
+            color: ecos.engine.Color.rgb(0.62, 0.74, 0.88),
+            near: 28.0,
+            far: 90.0,
+            density: 0.018,
+        },
+    })
+    e.set_sun(ecos.engine.DirLight {
+        direction: math.Vec3.new(-0.35, -1.0, -0.25).normalize_or_zero(),
+        color: ecos.engine.Color.rgb(1.0, 0.95, 0.88),
+        intensity: 1.15,
+    })
+    e.set_ambient(ecos.engine.AmbientLight {
+        sky: ecos.engine.Color.rgb(0.50, 0.65, 0.90),
+        ground: ecos.engine.Color.rgb(0.28, 0.26, 0.20),
+        intensity: 0.38,
+    })
+
+    let samples = fill_heightmap()
+    let desc = ecos.engine.TerrainDesc {
+        res_x: TERRAIN_RES,
+        res_z: TERRAIN_RES,
+        size_x: TERRAIN_SIZE,
+        size_z: TERRAIN_SIZE,
+        height_scale: 1.0,
+        height_offset: 0.0,
+    }
+    let terrain = e.create_terrain(desc, samples.view_of())
+    let _terrain_mesh = e.create_terrain_mesh(terrain)
+
+    let ground_mesh = e.create_box(1.0, 1.0, 1.0)
+    let tree_trunk_mesh = e.create_cylinder(0.5, 1.0, 8u32)
+    let tree_leaf_mesh = e.create_cone(0.5, 1.0, 8u32)
+    let rock_mesh = e.create_sphere(0.5, 8u32)
+    let obj_mesh = e.create_box(0.6, 1.0, 0.25)
+    let core_mesh = e.create_sphere(0.2, 8u32)
+    let ring_mesh = e.create_cylinder(1.0, 0.05, 16u32)
+
+    let mat_grass = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.34, 0.48, 0.26)))
+    let mat_dirt = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.48, 0.36, 0.24)))
+    let mat_rock = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.55, 0.52, 0.48)))
+    let mat_trunk = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.36, 0.22, 0.12)))
+    let mat_leaf = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.18, 0.42, 0.20)))
+    let mat_hidden = e.create_material(ecos.engine.MaterialDesc.lambert(ecos.engine.Color.rgb(0.22, 0.22, 0.28)))
+    let mat_revealed = e.create_material(ecos.engine.MaterialDesc {
+        kind: .Unlit,
+        color: ecos.engine.Color.rgb(1.0, 0.78, 0.35),
+        emissive: ecos.engine.Color.rgb(1.0, 0.65, 0.2),
+        shininess: 8.0,
+        metalness: 0.3,
+        roughness: 0.4,
+        cast_shadows: false,
+        receive_shadows: false,
+    })
+    let mat_ring = e.create_material(ecos.engine.MaterialDesc.unlit(ecos.engine.Color.rgb(1.0, 0.82, 0.45)))
+
+    place_proxy_tiles(mut e, terrain, ground_mesh, mat_grass, mat_dirt)
+    place_trees(mut e, terrain, tree_trunk_mesh, tree_leaf_mesh, mat_trunk, mat_leaf)
+    place_rocks(mut e, terrain, rock_mesh, mat_rock)
+
+    // Objetivo de eco cerca del spawn (z≈8), oculto hasta el eco.
+    let objective_x: f32 = 5.2
+    let objective_z: f32 = -2.0
+    let oy = e.terrain_height(terrain, objective_x, objective_z)
+    let objective = spawn_mesh(
+        mut e,
+        ecos.engine.OBJECT_NONE,
+        obj_mesh,
+        mat_hidden,
+        trs(math.Vec3.new(objective_x, oy + 1.55, objective_z), 0.0, 0.55, 0.95, 0.18),
+    )
+    let objective_core = spawn_mesh(
+        mut e,
+        objective,
+        core_mesh,
+        mat_hidden,
+        trs(math.Vec3.new(0.0, 0.0, 0.15), 0.0, 0.35, 0.55, 0.35),
+    )
+    let ring = spawn_mesh(
+        mut e,
+        ecos.engine.OBJECT_NONE,
+        ring_mesh,
+        mat_ring,
+        trs(math.Vec3.new(0.0, -10.0, 0.0), 0.0, 0.2, 0.05, 0.2),
+    )
+    e.set_visible(ring, false)
+
+    Valley {
+        terrain,
+        ground_mesh,
+        tree_trunk_mesh,
+        tree_leaf_mesh,
+        rock_mesh,
+        mat_grass,
+        mat_dirt,
+        mat_rock,
+        mat_trunk,
+        mat_leaf,
+        mat_hidden,
+        mat_revealed,
+        mat_ring,
+        objective,
+        objective_core,
+        ring,
+        objective_x,
+        objective_z,
+        revealed: false,
+    }
+}
+
+fn Valley.height(v: Valley, e: ecos.engine.Engine, x: f32, z: f32) -> f32 {
+    e.terrain_height(v.terrain, x, z)
+}
