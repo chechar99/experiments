@@ -1,0 +1,8 @@
+/// Mini motor 3D reutilizable para Ecos (Blood). El contrato público vive en `api.blood`.
+Package {
+    name: "ecos.engine"
+    version: "0.1.0"
+    deps: [Dep { name: "math", source: .Blood }]
+    caps: []
+    test_caps: []
+}

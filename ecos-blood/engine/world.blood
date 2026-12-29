@@ -1,0 +1,438 @@
+/// Grafo de escena + API pública del motor Ecos.
+namespace ecos.engine
+
+priv const MAX_OBJECTS: u64 = 512u64
+priv const MAX_MESHES: u64 = 128u64
+priv const MAX_MATERIALS: u64 = 64u64
+priv const MAX_TERRAINS: u64 = 8u64
+
+/// Estado del motor.
+pub struct Engine {
+    pub settings: RenderSettings
+    pub camera: Camera
+    pub sun: DirLight
+    pub ambient: AmbientLight
+    pub time: f32
+    priv objects: Vec<Object>
+    priv meshes: Vec<MeshGpu>
+    priv materials: Vec<MaterialDesc>
+    priv terrains: Vec<TerrainStore>
+    priv free_objects: Vec<u32>
+    priv next_vbo: u32
+    priv gpu_ready: bool
+    priv shadow_ready: bool
+    priv beep: Option<Beep>
+    priv hud: str
+    priv blob_mesh: MeshId
+}
+
+priv struct Object {
+    alive: bool
+    parent: ObjectId
+    local: Transform
+    mesh: MeshId
+    material: MaterialId
+    visible: bool
+}
+
+priv struct MeshGpu {
+    verts: Vec<f32>
+    vbo_id: u32
+    vertex_count: u32
+    uploaded: bool
+    dirty: bool
+}
+
+/// Crea un motor vacío con cielo serrano y sol cálido.
+pub fn Engine.new() -> Engine {
+    let settings = RenderSettings {
+        clear: Color.rgb(0.55, 0.72, 0.92),
+        // Blob por defecto (robusto). `.Map` disponible vía set_shadows.
+        shadows: .Blob,
+        tonemap: .None,
+        bloom: false,
+        fog: Fog.exp2(Color.rgb(0.65, 0.65, 0.69), 0.01),
+    }
+    Engine {
+        settings,
+        camera: Camera.default(),
+        sun: DirLight {
+            direction: math.Vec3.new(-0.45, -1.0, -0.35).normalize_or_zero(),
+            color: Color.rgb(1.0, 0.87, 0.68),
+            intensity: 1.8,
+        },
+        ambient: AmbientLight {
+            sky: Color.rgb(0.84, 0.88, 0.98),
+            ground: Color.rgb(0.71, 0.61, 0.57),
+            intensity: 0.55,
+        },
+        time: 0.0,
+        objects: [],
+        meshes: [],
+        materials: [],
+        terrains: [],
+        free_objects: [],
+        next_vbo: 1u32,
+        gpu_ready: false,
+        shadow_ready: false,
+        beep: .None,
+        hud: "",
+        blob_mesh: MESH_NONE,
+    }
+}
+
+/// Demo del motor: valle bajo + cubo / esfera / “árbol” + cámara 3ª persona.
+pub fn Engine.install_stub_demo(mut e: Engine) {
+    // Heightmap procedural suave (valle).
+    let res: u32 = 33u32
+    let samples = Vec.with_capacity<f32>((res * res).to_u64())
+    for z in 0..res {
+        for x in 0..res {
+            let u = x.to_f32() / (res.to_f32() - 1.0)
+            let v = z.to_f32() / (res.to_f32() - 1.0)
+            let wx = (u - 0.5) * 40.0
+            let wz = (v - 0.5) * 40.0
+            let ridge = 4.5 * std.f32.exp(-((wx + 12.0) * (wx + 12.0) + (wz + 8.0) * (wz + 8.0)) / 180.0)
+            let bowl = 0.015 * (wx * wx + wz * wz)
+            let ripples = 0.35 * std.f32.sin(wx * 0.35) * std.f32.cos(wz * 0.28)
+            let h = 1.2 + ridge + bowl + ripples
+            samples.push(h)
+        }
+    }
+    let terrain = e.create_terrain(
+        TerrainDesc {
+            res_x: res,
+            res_z: res,
+            size_x: 40.0,
+            size_z: 40.0,
+            height_scale: 1.0,
+            height_offset: 0.0,
+        },
+        samples.view_of(),
+    )
+    let tmesh = e.create_terrain_mesh(terrain)
+    let tmat = e.create_material(MaterialDesc.lambert(Color.rgb(1.0, 1.0, 1.0)))
+    // Vertex colors del terreno; material blanco para no teñir.
+    let ground = e.spawn(OBJECT_NONE, Transform.identity())
+    e.set_mesh(ground, tmesh)
+    e.set_material(ground, tmat)
+
+    let y0 = e.terrain_height(terrain, 0.0, 0.0)
+
+    let box_mat = e.create_material(MaterialDesc.blinn_phong(Color.rgb(0.82, 0.48, 0.22), 32.0))
+    let box_mesh = e.create_box(1.2, 1.2, 1.2)
+    let box = e.spawn(OBJECT_NONE, Transform.from_pos(math.Vec3.new(2.0, y0 + 0.6, 1.5)))
+    e.set_mesh(box, box_mesh)
+    e.set_material(box, box_mat)
+
+    let ball_mat = e.create_material(MaterialDesc.lambert(Color.rgb(0.55, 0.72, 0.95)))
+    let ball_mesh = e.create_sphere(0.55, 16u32)
+    let ball = e.spawn(OBJECT_NONE, Transform.from_pos(math.Vec3.new(-1.8, y0 + 0.55, 2.2)))
+    e.set_mesh(ball, ball_mesh)
+    e.set_material(ball, ball_mat)
+
+    // Árbol simple: tronco + cono
+    let bark = e.create_material(MaterialDesc.lambert(Color.rgb(0.42, 0.28, 0.16)))
+    let leaf = e.create_material(MaterialDesc.lambert(Color.rgb(0.28, 0.52, 0.26)))
+    let trunk_m = e.create_cylinder(0.18, 1.4, 10u32)
+    let crown_m = e.create_cone(1.1, 2.2, 12u32)
+    let tree = e.spawn(OBJECT_NONE, Transform.from_pos(math.Vec3.new(-4.0, e.terrain_height(terrain, -4.0, -3.0), -3.0)))
+    let trunk = e.spawn(tree, Transform.identity())
+    e.set_mesh(trunk, trunk_m)
+    e.set_material(trunk, bark)
+    let crown = e.spawn(tree, Transform.from_pos(math.Vec3.new(0.0, 1.3, 0.0)))
+    e.set_mesh(crown, crown_m)
+    e.set_material(crown, leaf)
+
+    e.blob_mesh = e.push_mesh_data(mesh_blob_quad(1.0))
+
+    let follow = math.Vec3.new(0.0, y0 + 0.9, 0.0)
+    e.set_camera(Camera.third_person(follow, 0.6, 0.35, 9.0))
+    e.set_hud("Motor Ecos — valle stub (Blood)")
+}
+
+// ── Escena ──────────────────────────────────────────────────────────────────
+
+pub fn Engine.spawn(mut e: Engine, parent: ObjectId, local: Transform) -> ObjectId {
+    if e.objects.len() >= MAX_OBJECTS && e.free_objects.len() == 0 {
+        return OBJECT_NONE
+    }
+    let id = if e.free_objects.len() > 0 {
+        e.free_objects.pop() ?? 0u32
+    } else {
+        let raw = (e.objects.len() + 1u64).to_u32()
+        e.objects.push(Object {
+            alive: false,
+            parent: OBJECT_NONE,
+            local: Transform.identity(),
+            mesh: MESH_NONE,
+            material: MATERIAL_NONE,
+            visible: true,
+        })
+        raw
+    }
+    let idx = id.to_u64() - 1u64
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    if slot.len() == 0 { return OBJECT_NONE }
+    slot[0] = Object {
+        alive: true,
+        parent,
+        local,
+        mesh: MESH_NONE,
+        material: MATERIAL_NONE,
+        visible: true,
+    }
+    ObjectId { raw: id }
+}
+
+pub fn Engine.despawn(mut e: Engine, id: ObjectId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].alive = false
+    e.free_objects.push(id.raw)
+}
+
+pub fn Engine.set_parent(mut e: Engine, id: ObjectId, parent: ObjectId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].parent = parent
+}
+
+pub fn Engine.set_transform(mut e: Engine, id: ObjectId, t: Transform) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].local = t
+}
+
+pub fn Engine.get_transform(e: Engine, id: ObjectId) -> Transform {
+    let .Some(o) = object_ref(e, id) else { return Transform.identity() }
+    o.local
+}
+
+pub fn Engine.world_matrix(e: Engine, id: ObjectId) -> math.Mat4 {
+    let m = math.Mat4.IDENTITY
+    let cur = id
+    let guard: u64 = 0
+    loop {
+        if cur.raw == 0u32 || guard > 64u64 { break }
+        let .Some(o) = object_ref(e, cur) else { break }
+        let local = mat_from_transform(o.local)
+        m = math.Mat4.mul(local, m)
+        cur = o.parent
+        guard += 1u64
+    }
+    m
+}
+
+/// Posición mundo del origen local del objeto.
+pub fn Engine.world_position(e: Engine, id: ObjectId) -> math.Vec3 {
+    math.Mat4.transform_point3(e.world_matrix(id), math.Vec3.ZERO)
+}
+
+pub fn Engine.set_mesh(mut e: Engine, id: ObjectId, mesh: MeshId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].mesh = mesh
+}
+
+pub fn Engine.set_material(mut e: Engine, id: ObjectId, mat: MaterialId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].material = mat
+}
+
+pub fn Engine.set_visible(mut e: Engine, id: ObjectId, visible: bool) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].visible = visible
+}
+
+pub fn Engine.set_camera(mut e: Engine, cam: Camera) { e.camera = cam }
+pub fn Engine.camera(e: Engine) -> Camera { e.camera }
+pub fn Engine.set_sun(mut e: Engine, light: DirLight) { e.sun = light }
+pub fn Engine.set_ambient(mut e: Engine, a: AmbientLight) { e.ambient = a }
+pub fn Engine.set_settings(mut e: Engine, s: RenderSettings) { e.settings = s }
+pub fn Engine.set_fog(mut e: Engine, fog: Fog) { e.settings.fog = fog }
+pub fn Engine.set_shadows(mut e: Engine, mode: ShadowMode) { e.settings.shadows = mode }
+pub fn Engine.set_tonemap(mut e: Engine, mode: Tonemap) { e.settings.tonemap = mode }
+pub fn Engine.set_bloom(mut e: Engine, enabled: bool) { e.settings.bloom = enabled }
+
+pub fn Engine.create_material(mut e: Engine, desc: MaterialDesc) -> MaterialId {
+    if e.materials.len() >= MAX_MATERIALS { return MATERIAL_NONE }
+    e.materials.push(desc)
+    MaterialId { raw: e.materials.len().to_u32() }
+}
+
+pub fn Engine.set_material_desc(mut e: Engine, id: MaterialId, desc: MaterialDesc) {
+    if id.raw == 0u32 { return }
+    let idx = id.raw.to_u64() - 1u64
+    if idx < e.materials.len() {
+        let slot = e.materials.slice_mut(idx, idx + 1u64)
+        slot[0] = desc
+    }
+}
+
+pub fn Engine.create_box(mut e: Engine, sx: f32, sy: f32, sz: f32) -> MeshId {
+    e.push_mesh_data(mesh_box(sx, sy, sz, Color.rgb(1.0, 1.0, 1.0)))
+}
+
+pub fn Engine.create_sphere(mut e: Engine, radius: f32, segments: u32) -> MeshId {
+    e.push_mesh_data(mesh_sphere(radius, segments, Color.rgb(1.0, 1.0, 1.0)))
+}
+
+pub fn Engine.create_plane(mut e: Engine, sx: f32, sz: f32) -> MeshId {
+    e.push_mesh_data(mesh_plane(sx, sz, Color.rgb(1.0, 1.0, 1.0)))
+}
+
+pub fn Engine.create_cylinder(mut e: Engine, radius: f32, height: f32, segments: u32) -> MeshId {
+    e.push_mesh_data(mesh_cylinder(radius, height, segments, Color.rgb(1.0, 1.0, 1.0)))
+}
+
+pub fn Engine.create_cone(mut e: Engine, radius: f32, height: f32, segments: u32) -> MeshId {
+    e.push_mesh_data(mesh_cone(radius, height, segments, Color.rgb(1.0, 1.0, 1.0)))
+}
+
+/// Malla custom: `verts` interleaved pos3+nrm3+color3.
+/// Si `indices` no está vacío, se expanden a draw_arrays.
+pub fn Engine.create_mesh(mut e: Engine, verts: [f32], indices: [u32]) -> MeshId {
+    let data = if indices.len() > 0 {
+        expand_indexed(verts, indices)
+    } else {
+        let copy = Vec.with_capacity<f32>(verts.len())
+        for i in 0..verts.len() { copy.push(verts[i]) }
+        copy
+    }
+    e.push_mesh_data(move data)
+}
+
+pub fn Engine.create_terrain(mut e: Engine, desc: TerrainDesc, samples: [f32]) -> TerrainId {
+    if e.terrains.len() >= MAX_TERRAINS { return TERRAIN_NONE }
+    let expect = desc.res_x.to_u64() * desc.res_z.to_u64()
+    let data = Vec.with_capacity<f32>(expect)
+    let n = if samples.len() < expect { samples.len() } else { expect }
+    for i in 0..n { data.push(samples[i]) }
+    while data.len() < expect { data.push(0.0) }
+    e.terrains.push(TerrainStore { desc, samples: move data })
+    TerrainId { raw: e.terrains.len().to_u32() }
+}
+
+pub fn Engine.create_terrain_mesh(mut e: Engine, terrain: TerrainId) -> MeshId {
+    if terrain.raw == 0u32 { return MESH_NONE }
+    let idx = terrain.raw.to_u64() - 1u64
+    if idx >= e.terrains.len() { return MESH_NONE }
+    let mesh = terrain_build_mesh(e.terrains[idx])
+    e.push_mesh_data(move mesh)
+}
+
+pub fn Engine.terrain_height(e: Engine, terrain: TerrainId, x: f32, z: f32) -> f32 {
+    if terrain.raw == 0u32 { return 0.0 }
+    let idx = terrain.raw.to_u64() - 1u64
+    if idx >= e.terrains.len() { return 0.0 }
+    terrain_query_height(e.terrains[idx], x, z)
+}
+
+pub fn Engine.create_target(
+    mut e: Engine, _w: u32, _h: u32, _format: TargetFormat
+) -> RenderTargetId {
+    let _ = e
+    RenderTargetId { raw: 1u32 }
+}
+
+pub fn Engine.add_pass(mut e: Engine, _desc: PassDesc) -> PassId {
+    let _ = e
+    PassId { raw: 1u32 }
+}
+
+pub fn Engine.play_beep(mut e: Engine, beep: Beep) {
+    e.beep = .Some(beep)
+}
+
+pub fn Engine.set_hud(mut e: Engine, text: str) {
+    e.hud = text.clone()
+}
+
+pub fn Engine.render_frame(
+    mut e: Engine,
+    info: FrameInfo,
+    _input: Input,
+    mut out: [u8],
+) -> (u32, FrameOut) {
+    e.time += info.dt
+    // Blob mesh on-demand (el juego no llama install_stub_demo).
+    if e.settings.shadows is .Blob && e.blob_mesh.raw == 0u32 {
+        e.blob_mesh = e.push_mesh_data(mesh_blob_quad(1.0))
+    }
+    // No rotación automática: el juego controla todos los transforms.
+    let enc = encode_frame(mut e, info)
+    let n = enc.bytes.len().to_u32()
+    if out.len() < enc.bytes.len() {
+        // Importante: no commitear gpu_ready/uploads — el host reintentará.
+        return (n, take_frame_out(mut e))
+    }
+    for i in 0..enc.bytes.len() {
+        out[i] = enc.bytes[i]
+    }
+    if enc.commit_gpu { e.gpu_ready = true }
+    if enc.commit_shadow { e.shadow_ready = true }
+    if enc.commit_meshes { commit_mesh_uploads(mut e) }
+    (n, take_frame_out(mut e))
+}
+
+// ── Internals compartidos con render.blood ──────────────────────────────────
+
+priv fn take_frame_out(mut e: Engine) -> FrameOut {
+    let beep = e.beep
+    e.beep = .None
+    FrameOut { beep, hud: e.hud.clone() }
+}
+
+priv fn object_index(e: Engine, id: ObjectId) -> Option<u64> {
+    if id.raw == 0u32 { return .None }
+    let idx = id.raw.to_u64() - 1u64
+    if idx >= e.objects.len() { return .None }
+    if !e.objects[idx].alive { return .None }
+    .Some(idx)
+}
+
+priv fn object_ref(e: Engine, id: ObjectId) -> Option<view Object> {
+    let .Some(idx) = object_index(e, id) else { return .None }
+    e.objects.get_view(idx)
+}
+
+priv fn mat_from_transform(t: Transform) -> math.Mat4 {
+    math.Mat4.from_scale_rotation_translation(t.scale, t.rotation, t.position)
+}
+
+priv fn mat4_f32(m: math.Mat4) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(16u64)
+    push_vec4(mut v, m.x_axis)
+    push_vec4(mut v, m.y_axis)
+    push_vec4(mut v, m.z_axis)
+    push_vec4(mut v, m.w_axis)
+    v
+}
+
+priv fn push_vec4(mut v: Vec<f32>, a: math.Vec4) {
+    v.push(a.x); v.push(a.y); v.push(a.z); v.push(a.w)
+}
+
+priv fn Engine.push_mesh_data(mut e: Engine, move verts: Vec<f32>) -> MeshId {
+    if e.meshes.len() >= MAX_MESHES { return MESH_NONE }
+    let count = (verts.len() / VERTEX_FLOATS).to_u32()
+    let vbo = e.next_vbo
+    e.next_vbo += 1u32
+    e.meshes.push(MeshGpu {
+        verts,
+        vbo_id: vbo,
+        vertex_count: count,
+        uploaded: false,
+        dirty: true,
+    })
+    MeshId { raw: e.meshes.len().to_u32() }
+}
+
+test "spawn_and_material" {
+    let e = Engine.new()
+    e.install_stub_demo()
+    assert e.objects.len() >= 4
+}

@@ -1,0 +1,5 @@
+# Caché / artefactos locales de Blood (el wasm de dist/ sí se commitea)
+target/
+*.o
+*.ll
+.blood-db/

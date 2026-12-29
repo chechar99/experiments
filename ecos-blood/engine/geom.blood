@@ -1,0 +1,215 @@
+/// Generadores de malla: pos3 + nrm3 + color3 (interleaved).
+namespace ecos.engine
+
+priv fn push_vert(
+    mut v: Vec<f32>,
+    x: f32, y: f32, z: f32,
+    nx: f32, ny: f32, nz: f32,
+    r: f32, g: f32, b: f32,
+) {
+    v.push(x); v.push(y); v.push(z)
+    v.push(nx); v.push(ny); v.push(nz)
+    v.push(r); v.push(g); v.push(b)
+}
+
+priv fn push_tri(
+    mut v: Vec<f32>,
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    cx: f32, cy: f32, cz: f32,
+    nx: f32, ny: f32, nz: f32,
+    r: f32, g: f32, b: f32,
+) {
+    push_vert(mut v, ax, ay, az, nx, ny, nz, r, g, b)
+    push_vert(mut v, bx, by, bz, nx, ny, nz, r, g, b)
+    push_vert(mut v, cx, cy, cz, nx, ny, nz, r, g, b)
+}
+
+/// Expande índices a lista de triángulos (BWGL solo tiene draw_arrays).
+pub fn expand_indexed(verts: [f32], indices: [u32]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(indices.len() * VERTEX_FLOATS)
+    let stride = VERTEX_FLOATS
+    let nvert = verts.len() / stride
+    for i in 0..indices.len() {
+        let vi = indices[i].to_u64()
+        if vi >= nvert { continue }
+        let base = vi * stride
+        for k in 0..stride {
+            out.push(verts[base + k])
+        }
+    }
+    out
+}
+
+pub fn mesh_box(sx: f32, sy: f32, sz: f32, color: Color) -> Vec<f32> {
+    let hx = sx * 0.5
+    let hy = sy * 0.5
+    let hz = sz * 0.5
+    let r = color.r
+    let g = color.g
+    let b = color.b
+    let v = Vec.with_capacity<f32>(36u64 * VERTEX_FLOATS)
+    // +Z
+    push_tri(mut v, -hx, -hy, hz, hx, -hy, hz, hx, hy, hz, 0.0, 0.0, 1.0, r, g, b)
+    push_tri(mut v, -hx, -hy, hz, hx, hy, hz, -hx, hy, hz, 0.0, 0.0, 1.0, r, g, b)
+    // -Z
+    push_tri(mut v, hx, -hy, -hz, -hx, -hy, -hz, -hx, hy, -hz, 0.0, 0.0, -1.0, r, g, b)
+    push_tri(mut v, hx, -hy, -hz, -hx, hy, -hz, hx, hy, -hz, 0.0, 0.0, -1.0, r, g, b)
+    // +X
+    push_tri(mut v, hx, -hy, hz, hx, -hy, -hz, hx, hy, -hz, 1.0, 0.0, 0.0, r, g, b)
+    push_tri(mut v, hx, -hy, hz, hx, hy, -hz, hx, hy, hz, 1.0, 0.0, 0.0, r, g, b)
+    // -X
+    push_tri(mut v, -hx, -hy, -hz, -hx, -hy, hz, -hx, hy, hz, -1.0, 0.0, 0.0, r, g, b)
+    push_tri(mut v, -hx, -hy, -hz, -hx, hy, hz, -hx, hy, -hz, -1.0, 0.0, 0.0, r, g, b)
+    // +Y
+    push_tri(mut v, -hx, hy, hz, hx, hy, hz, hx, hy, -hz, 0.0, 1.0, 0.0, r, g, b)
+    push_tri(mut v, -hx, hy, hz, hx, hy, -hz, -hx, hy, -hz, 0.0, 1.0, 0.0, r, g, b)
+    // -Y
+    push_tri(mut v, -hx, -hy, -hz, hx, -hy, -hz, hx, -hy, hz, 0.0, -1.0, 0.0, r, g, b)
+    push_tri(mut v, -hx, -hy, -hz, hx, -hy, hz, -hx, -hy, hz, 0.0, -1.0, 0.0, r, g, b)
+    v
+}
+
+pub fn mesh_plane(sx: f32, sz: f32, color: Color) -> Vec<f32> {
+    let hx = sx * 0.5
+    let hz = sz * 0.5
+    let r = color.r
+    let g = color.g
+    let b = color.b
+    let v = Vec.with_capacity<f32>(6u64 * VERTEX_FLOATS)
+    push_tri(mut v, -hx, 0.0, hz, hx, 0.0, hz, hx, 0.0, -hz, 0.0, 1.0, 0.0, r, g, b)
+    push_tri(mut v, -hx, 0.0, hz, hx, 0.0, -hz, -hx, 0.0, -hz, 0.0, 1.0, 0.0, r, g, b)
+    v
+}
+
+pub fn mesh_sphere(radius: f32, segments: u32, color: Color) -> Vec<f32> {
+    let seg = if segments < 8u32 { 8u32 } else if segments > 48u32 { 48u32 } else { segments }
+    let rings = seg / 2u32
+    if rings < 4u32 { return mesh_box(radius * 2.0, radius * 2.0, radius * 2.0, color) }
+    let r = color.r
+    let g = color.g
+    let b = color.b
+    let v = Vec.with_capacity<f32>((seg * rings * 6u32).to_u64() * VERTEX_FLOATS)
+    for i in 0..rings {
+        let v0 = i.to_f32() / rings.to_f32()
+        let v1 = (i + 1u32).to_f32() / rings.to_f32()
+        let phi0 = v0 * std.f32.PI
+        let phi1 = v1 * std.f32.PI
+        let y0 = std.f32.cos(phi0)
+        let y1 = std.f32.cos(phi1)
+        let rad0 = std.f32.sin(phi0)
+        let rad1 = std.f32.sin(phi1)
+        for j in 0..seg {
+            let u0 = j.to_f32() / seg.to_f32()
+            let u1 = (j + 1u32).to_f32() / seg.to_f32()
+            let th0 = u0 * std.f32.TAU
+            let th1 = u1 * std.f32.TAU
+            let x00 = rad0 * std.f32.cos(th0)
+            let z00 = rad0 * std.f32.sin(th0)
+            let x01 = rad0 * std.f32.cos(th1)
+            let z01 = rad0 * std.f32.sin(th1)
+            let x10 = rad1 * std.f32.cos(th0)
+            let z10 = rad1 * std.f32.sin(th0)
+            let x11 = rad1 * std.f32.cos(th1)
+            let z11 = rad1 * std.f32.sin(th1)
+            // Triángulos con normales = posición normalizada
+            push_vert(mut v, x00 * radius, y0 * radius, z00 * radius, x00, y0, z00, r, g, b)
+            push_vert(mut v, x10 * radius, y1 * radius, z10 * radius, x10, y1, z10, r, g, b)
+            push_vert(mut v, x11 * radius, y1 * radius, z11 * radius, x11, y1, z11, r, g, b)
+            push_vert(mut v, x00 * radius, y0 * radius, z00 * radius, x00, y0, z00, r, g, b)
+            push_vert(mut v, x11 * radius, y1 * radius, z11 * radius, x11, y1, z11, r, g, b)
+            push_vert(mut v, x01 * radius, y0 * radius, z01 * radius, x01, y0, z01, r, g, b)
+        }
+    }
+    v
+}
+
+pub fn mesh_cylinder(radius: f32, height: f32, segments: u32, color: Color) -> Vec<f32> {
+    let seg = if segments < 6u32 { 6u32 } else if segments > 48u32 { 48u32 } else { segments }
+    let r = color.r
+    let g = color.g
+    let b = color.b
+    let y0 = 0.0
+    let y1 = height
+    let v = Vec.with_capacity<f32>((seg * 12u32).to_u64() * VERTEX_FLOATS)
+    for j in 0..seg {
+        let u0 = j.to_f32() / seg.to_f32()
+        let u1 = (j + 1u32).to_f32() / seg.to_f32()
+        let th0 = u0 * std.f32.TAU
+        let th1 = u1 * std.f32.TAU
+        let x0 = std.f32.cos(th0)
+        let z0 = std.f32.sin(th0)
+        let x1 = std.f32.cos(th1)
+        let z1 = std.f32.sin(th1)
+        // lado
+        push_vert(mut v, x0 * radius, y0, z0 * radius, x0, 0.0, z0, r, g, b)
+        push_vert(mut v, x1 * radius, y0, z1 * radius, x1, 0.0, z1, r, g, b)
+        push_vert(mut v, x1 * radius, y1, z1 * radius, x1, 0.0, z1, r, g, b)
+        push_vert(mut v, x0 * radius, y0, z0 * radius, x0, 0.0, z0, r, g, b)
+        push_vert(mut v, x1 * radius, y1, z1 * radius, x1, 0.0, z1, r, g, b)
+        push_vert(mut v, x0 * radius, y1, z0 * radius, x0, 0.0, z0, r, g, b)
+        // tapa superior
+        push_tri(mut v, 0.0, y1, 0.0, x0 * radius, y1, z0 * radius, x1 * radius, y1, z1 * radius, 0.0, 1.0, 0.0, r, g, b)
+        // tapa inferior
+        push_tri(mut v, 0.0, y0, 0.0, x1 * radius, y0, z1 * radius, x0 * radius, y0, z0 * radius, 0.0, -1.0, 0.0, r, g, b)
+    }
+    v
+}
+
+pub fn mesh_cone(radius: f32, height: f32, segments: u32, color: Color) -> Vec<f32> {
+    let seg = if segments < 6u32 { 6u32 } else if segments > 48u32 { 48u32 } else { segments }
+    let r = color.r
+    let g = color.g
+    let b = color.b
+    let v = Vec.with_capacity<f32>((seg * 6u32).to_u64() * VERTEX_FLOATS)
+    let tip = math.Vec3.new(0.0, height, 0.0)
+    for j in 0..seg {
+        let u0 = j.to_f32() / seg.to_f32()
+        let u1 = (j + 1u32).to_f32() / seg.to_f32()
+        let th0 = u0 * std.f32.TAU
+        let th1 = u1 * std.f32.TAU
+        let p0 = math.Vec3.new(std.f32.cos(th0) * radius, 0.0, std.f32.sin(th0) * radius)
+        let p1 = math.Vec3.new(std.f32.cos(th1) * radius, 0.0, std.f32.sin(th1) * radius)
+        let e0 = math.Vec3.sub(p0, tip)
+        let e1 = math.Vec3.sub(p1, tip)
+        let n = math.Vec3.cross(e0, e1).normalize_or_zero()
+        push_vert(mut v, tip.x, tip.y, tip.z, n.x, n.y, n.z, r, g, b)
+        push_vert(mut v, p0.x, p0.y, p0.z, n.x, n.y, n.z, r, g, b)
+        push_vert(mut v, p1.x, p1.y, p1.z, n.x, n.y, n.z, r, g, b)
+        // base
+        push_tri(mut v, 0.0, 0.0, 0.0, p1.x, 0.0, p1.z, p0.x, 0.0, p0.z, 0.0, -1.0, 0.0, r, g, b)
+    }
+    v
+}
+
+/// Quad blob en XZ (y=0 local) para sombra blanda.
+pub fn mesh_blob_quad(radius: f32) -> Vec<f32> {
+    let r = radius
+    let v = Vec.with_capacity<f32>(6u64 * VERTEX_FLOATS)
+    // color = uv-ish en rg (el shader blob usa alpha por distancia)
+    push_vert(mut v, -r, 0.0, -r, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    push_vert(mut v, r, 0.0, -r, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0)
+    push_vert(mut v, r, 0.0, r, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0)
+    push_vert(mut v, -r, 0.0, -r, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    push_vert(mut v, r, 0.0, r, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0)
+    push_vert(mut v, -r, 0.0, r, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0)
+    v
+}
+
+pub fn floats_to_bytes(floats: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(floats.len() * 4u64)
+    for i in 0..floats.len() {
+        b.push_u32_le(std.f32.to_bits(floats[i]))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "box_has_36_verts" {
+    let m = mesh_box(1.0, 1.0, 1.0, Color.rgb(1.0, 1.0, 1.0))
+    assert m.len() == 36u64 * VERTEX_FLOATS
+}
+
+test "sphere_nonempty" {
+    let m = mesh_sphere(1.0, 12u32, Color.rgb(1.0, 0.0, 0.0))
+    assert m.len() > 100u64
+}

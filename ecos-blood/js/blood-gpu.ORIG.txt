@@ -1,0 +1,2 @@
+Vendored/adapted from https://github.com/anomalyco/blood-web js/blood-gpu.js
+See ecos-gl.js for the depth-enabled adapter used by this experiment.

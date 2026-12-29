@@ -1,0 +1,418 @@
+/// Codificación BWGL: forward lit + fog + shadow map (color depth) / blob.
+namespace ecos.engine
+
+priv const PROG_LIT: u32 = 1u32
+priv const PROG_SHADOW: u32 = 2u32
+priv const PROG_BLOB: u32 = 3u32
+priv const TEX_SHADOW: u32 = 1u32
+priv const FBO_SHADOW: u32 = 1u32
+priv const SHADOW_SIZE: u32 = 1024u32
+
+/// Resultado de codificar un frame. Los flags `commit_*` solo deben
+/// aplicarse si el host pudo copiar todo el buffer (si no, reintenta).
+priv struct EncodedFrame {
+    bytes: Vec<u8>
+    commit_gpu: bool
+    commit_shadow: bool
+    commit_meshes: bool
+}
+
+priv fn encode_frame(mut e: Engine, info: FrameInfo) -> EncodedFrame {
+    let buf = GpuBuf.new()
+    buf.resize(info.css_w, info.css_h, info.dpr)
+
+    let commit_gpu = false
+    if !e.gpu_ready {
+        buf.create_program(PROG_LIT, lit_vs(), lit_fs())
+        buf.create_program(PROG_SHADOW, shadow_vs(), shadow_fs())
+        buf.create_program(PROG_BLOB, blob_vs(), blob_fs())
+        commit_gpu = true
+    }
+    let commit_meshes = upload_dirty_meshes(e, mut buf)
+
+    let aspect = if info.css_h > 0.0 { info.css_w / info.css_h } else { 1.0 }
+    let cam = e.camera
+    let view = math.Mat4.look_at_rh(cam.eye, cam.target, cam.up)
+    let proj = math.Mat4.perspective_rh_zo(cam.fov_y, aspect, cam.z_near, cam.z_far)
+    let view_proj = math.Mat4.mul(proj, view)
+
+    let sun_dir = e.sun.direction.normalize_or_zero()
+    let light_dir = math.Vec3.neg(sun_dir)
+    let (light_view_proj, shadow_on) = shadow_matrices(e, sun_dir)
+
+    let commit_shadow = false
+    if shadow_on && e.settings.shadows is .Map {
+        if !e.shadow_ready {
+            buf.create_texture_rgba(TEX_SHADOW, SHADOW_SIZE, SHADOW_SIZE, [], false, false)
+            buf.create_fbo(FBO_SHADOW, TEX_SHADOW)
+            commit_shadow = true
+        }
+        draw_shadow_pass(e, mut buf, light_view_proj)
+        buf.bind_fbo(0u32)
+        let pw = (info.css_w * info.dpr).to_u32()
+        let ph = (info.css_h * info.dpr).to_u32()
+        if pw > 0u32 && ph > 0u32 {
+            buf.viewport(0u32, 0u32, pw, ph)
+        }
+    }
+
+    let c = e.settings.clear
+    buf.clear_color(c.r, c.g, c.b, 1.0)
+    buf.set_blend(GPU_BLEND_NONE)
+    draw_lit_pass(e, mut buf, view_proj, light_view_proj, light_dir, shadow_on && e.settings.shadows is .Map)
+
+    if e.settings.shadows is .Blob {
+        draw_blob_pass(e, mut buf, view_proj)
+    }
+
+    EncodedFrame {
+        bytes: GpuBuf.to_vec(buf),
+        commit_gpu,
+        commit_shadow,
+        commit_meshes,
+    }
+}
+
+/// Emite create/update de VBOs sucios. No marca `uploaded`/`dirty` — eso va en commit.
+priv fn upload_dirty_meshes(e: Engine, mut buf: GpuBuf) -> bool {
+    let any = false
+    for i in 0..e.meshes.len() {
+        let m = e.meshes.get_view(i)
+        let .Some(mesh) = m else { continue }
+        if !mesh.dirty && mesh.uploaded { continue }
+        if mesh.vertex_count == 0u32 { continue }
+        let bytes = floats_to_bytes(mesh.verts.view_of())
+        if mesh.uploaded {
+            buf.update_buffer(mesh.vbo_id, 0u32, bytes.view_of())
+        } else {
+            buf.create_buffer(mesh.vbo_id, bytes.view_of(), false)
+        }
+        any = true
+    }
+    any
+}
+
+priv fn commit_mesh_uploads(mut e: Engine) {
+    let meshes = e.meshes.slice_mut(0u64, e.meshes.len())
+    for i in 0..meshes.len() {
+        if meshes[i].vertex_count == 0u32 { continue }
+        if meshes[i].dirty || !meshes[i].uploaded {
+            meshes[i].uploaded = true
+            meshes[i].dirty = false
+        }
+    }
+}
+
+priv fn shadow_matrices(e: Engine, sun_dir: math.Vec3) -> (math.Mat4, bool) {
+    let center = e.camera.target
+    let dist = 35.0
+    let eye = math.Vec3.sub(center, math.Vec3.scale(sun_dir, dist))
+    let view = math.Mat4.look_at_rh(eye, center, math.Vec3.Y)
+    let extent = 22.0
+    let proj = math.Mat4.orthographic_rh_zo(-extent, extent, -extent, extent, 1.0, 80.0)
+    (math.Mat4.mul(proj, view), true)
+}
+
+priv fn draw_shadow_pass(e: Engine, mut buf: GpuBuf, light_vp: math.Mat4) {
+    buf.bind_fbo(FBO_SHADOW)
+    buf.viewport(0u32, 0u32, SHADOW_SIZE, SHADOW_SIZE)
+    buf.clear_color(1.0, 1.0, 1.0, 1.0)
+    buf.set_blend(GPU_BLEND_NONE)
+    buf.use_program(PROG_SHADOW)
+    buf.uniform_mat4("u_lightVP", mat4_f32(light_vp).view_of())
+
+    for i in 0..e.objects.len() {
+        let o = object_snapshot(e, i)
+        if !o.alive || !o.visible || o.mesh.raw == 0u32 { continue }
+        let mat = material_of(e, o.material)
+        if !mat.cast_shadows { continue }
+        let .Some((vbo, vcount)) = mesh_draw(e, o.mesh) else { continue }
+        let model = e.world_matrix(ObjectId { raw: (i + 1u64).to_u32() })
+        buf.uniform_mat4("u_model", mat4_f32(model).view_of())
+        buf.bind_attrib(vbo, 0u32, 3u32, VERTEX_STRIDE_BYTES, 0u32)
+        buf.draw_arrays(GPU_TRIANGLES, 0u32, vcount)
+    }
+}
+
+priv fn draw_lit_pass(
+    e: Engine,
+    mut buf: GpuBuf,
+    view_proj: math.Mat4,
+    light_vp: math.Mat4,
+    light_dir: math.Vec3,
+    use_shadow: bool,
+) {
+    buf.use_program(PROG_LIT)
+    buf.uniform_mat4("u_viewProj", mat4_f32(view_proj).view_of())
+    buf.uniform_mat4("u_lightVP", mat4_f32(light_vp).view_of())
+    buf.uniform_3f("u_lightDir", light_dir.x, light_dir.y, light_dir.z)
+    buf.uniform_3f(
+        "u_lightColor",
+        e.sun.color.r * e.sun.intensity,
+        e.sun.color.g * e.sun.intensity,
+        e.sun.color.b * e.sun.intensity,
+    )
+    // Hemisferio: sky/ground mezclados en el shader con la normal.
+    buf.uniform_3f(
+        "u_sky",
+        e.ambient.sky.r * e.ambient.intensity,
+        e.ambient.sky.g * e.ambient.intensity,
+        e.ambient.sky.b * e.ambient.intensity,
+    )
+    buf.uniform_3f(
+        "u_ground",
+        e.ambient.ground.r * e.ambient.intensity,
+        e.ambient.ground.g * e.ambient.intensity,
+        e.ambient.ground.b * e.ambient.intensity,
+    )
+    buf.uniform_3f("u_camPos", e.camera.eye.x, e.camera.eye.y, e.camera.eye.z)
+    let fog = e.settings.fog
+    buf.uniform_1f("u_fogDensity", if fog.enabled { fog.density } else { 0.0 })
+    buf.uniform_3f("u_fogColor", fog.color.r, fog.color.g, fog.color.b)
+    buf.uniform_1f("u_useShadow", if use_shadow { 1.0 } else { 0.0 })
+    if use_shadow {
+        buf.bind_texture(0u32, TEX_SHADOW, "u_shadowMap")
+    }
+
+    for i in 0..e.objects.len() {
+        let o = object_snapshot(e, i)
+        if !o.alive || !o.visible || o.mesh.raw == 0u32 { continue }
+        let mat = material_of(e, o.material)
+        let .Some((vbo, vcount)) = mesh_draw(e, o.mesh) else { continue }
+        let model = e.world_matrix(ObjectId { raw: (i + 1u64).to_u32() })
+        let shininess = if mat.kind is .BlinnPhong { mat.shininess } else if mat.kind is .Lambert { 1.0 } else { 0.0 }
+        let unlit = if mat.kind is .Unlit { 1.0 } else { 0.0 }
+        buf.uniform_mat4("u_model", mat4_f32(model).view_of())
+        buf.uniform_4f("u_color", mat.color.r, mat.color.g, mat.color.b, mat.color.a)
+        buf.uniform_3f("u_emissive", mat.emissive.r, mat.emissive.g, mat.emissive.b)
+        buf.uniform_1f("u_shininess", shininess)
+        buf.uniform_1f("u_unlit", unlit)
+        buf.uniform_1f("u_recvShadow", if mat.receive_shadows && use_shadow { 1.0 } else { 0.0 })
+        buf.bind_attrib(vbo, 0u32, 3u32, VERTEX_STRIDE_BYTES, 0u32)
+        buf.bind_attrib(vbo, 1u32, 3u32, VERTEX_STRIDE_BYTES, 12u32)
+        buf.bind_attrib(vbo, 2u32, 3u32, VERTEX_STRIDE_BYTES, 24u32)
+        buf.draw_arrays(GPU_TRIANGLES, 0u32, vcount)
+    }
+}
+
+priv fn draw_blob_pass(e: Engine, mut buf: GpuBuf, view_proj: math.Mat4) {
+    if e.blob_mesh.raw == 0u32 { return }
+    let .Some((vbo, vcount)) = mesh_draw(e, e.blob_mesh) else { return }
+    buf.set_blend(GPU_BLEND_ALPHA)
+    buf.use_program(PROG_BLOB)
+    buf.uniform_mat4("u_viewProj", mat4_f32(view_proj).view_of())
+
+    for i in 0..e.objects.len() {
+        let o = object_snapshot(e, i)
+        if !o.alive || !o.visible || o.mesh.raw == 0u32 { continue }
+        let mat = material_of(e, o.material)
+        if !mat.cast_shadows { continue }
+        // Solo blobs para meshes “pequeños” (no terreno): heuristic por vcount
+        let .Some((_, oc)) = mesh_draw(e, o.mesh) else { continue }
+        if oc > 2000u32 { continue }
+        let pos = e.world_position(ObjectId { raw: (i + 1u64).to_u32() })
+        // Decal apenas sobre el suelo local del objeto (no y=0 del mundo).
+        let model = math.Mat4.from_translation(math.Vec3.new(pos.x, pos.y + 0.03, pos.z))
+        let scale = math.Mat4.from_scale(math.Vec3.new(0.95, 1.0, 0.95))
+        let m = math.Mat4.mul(model, scale)
+        buf.uniform_mat4("u_model", mat4_f32(m).view_of())
+        buf.bind_attrib(vbo, 0u32, 3u32, VERTEX_STRIDE_BYTES, 0u32)
+        buf.bind_attrib(vbo, 2u32, 3u32, VERTEX_STRIDE_BYTES, 24u32)
+        buf.draw_arrays(GPU_TRIANGLES, 0u32, vcount)
+    }
+    buf.set_blend(GPU_BLEND_NONE)
+}
+
+priv struct ObjSnap {
+    alive: bool
+    visible: bool
+    mesh: MeshId
+    material: MaterialId
+}
+
+priv fn object_snapshot(e: Engine, i: u64) -> ObjSnap {
+    if i >= e.objects.len() {
+        return ObjSnap { alive: false, visible: false, mesh: MESH_NONE, material: MATERIAL_NONE }
+    }
+    let o = e.objects.get_view(i)
+    match o {
+        .Some(obj) => ObjSnap {
+            alive: obj.alive,
+            visible: obj.visible,
+            mesh: obj.mesh,
+            material: obj.material,
+        }
+        .None => ObjSnap { alive: false, visible: false, mesh: MESH_NONE, material: MATERIAL_NONE }
+    }
+}
+
+priv fn material_of(e: Engine, id: MaterialId) -> MaterialDesc {
+    if id.raw == 0u32 { return MaterialDesc.lambert(Color.rgb(0.8, 0.8, 0.8)) }
+    let idx = id.raw.to_u64() - 1u64
+    if idx >= e.materials.len() { return MaterialDesc.lambert(Color.rgb(1.0, 0.0, 1.0)) }
+    e.materials[idx]
+}
+
+priv fn mesh_draw(e: Engine, id: MeshId) -> Option<(u32, u32)> {
+    if id.raw == 0u32 { return .None }
+    let idx = id.raw.to_u64() - 1u64
+    if idx >= e.meshes.len() { return .None }
+    let m = e.meshes[idx]
+    if m.vertex_count == 0u32 { return .None }
+    .Some((m.vbo_id, m.vertex_count))
+}
+
+priv fn lit_vs() -> str {
+    """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_nrm;
+layout(location=2) in vec3 a_col;
+uniform mat4 u_viewProj;
+uniform mat4 u_model;
+uniform mat4 u_lightVP;
+out vec3 v_nrm;
+out vec3 v_world;
+out vec3 v_col;
+out vec4 v_shadow;
+void main() {
+  vec4 w = u_model * vec4(a_pos, 1.0);
+  v_world = w.xyz;
+  v_nrm = mat3(u_model[0].xyz, u_model[1].xyz, u_model[2].xyz) * a_nrm;
+  v_col = a_col;
+  v_shadow = u_lightVP * w;
+  gl_Position = u_viewProj * w;
+}
+"""
+}
+
+priv fn lit_fs() -> str {
+    """
+#version 300 es
+precision highp float;
+in vec3 v_nrm;
+in vec3 v_world;
+in vec3 v_col;
+in vec4 v_shadow;
+uniform vec4 u_color;
+uniform vec3 u_emissive;
+uniform vec3 u_lightDir;
+uniform vec3 u_lightColor;
+uniform vec3 u_sky;
+uniform vec3 u_ground;
+uniform vec3 u_camPos;
+uniform float u_shininess;
+uniform float u_unlit;
+uniform float u_fogDensity;
+uniform vec3 u_fogColor;
+uniform float u_useShadow;
+uniform float u_recvShadow;
+uniform sampler2D u_shadowMap;
+out vec4 out_color;
+
+float shadowAt() {
+  if (u_useShadow < 0.5 || u_recvShadow < 0.5) return 1.0;
+  vec3 proj = v_shadow.xyz / max(v_shadow.w, 0.0001);
+  vec2 uv = proj.xy * 0.5 + 0.5;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 1.0;
+  float depth = proj.z;
+  float bias = 0.0025;
+  float s = 0.0;
+  vec2 texel = vec2(1.0 / 1024.0, 1.0 / 1024.0);
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float closest = texture(u_shadowMap, uv + vec2(float(x), float(y)) * texel).r;
+      s += depth - bias > closest ? 0.35 : 1.0;
+    }
+  }
+  return s / 9.0;
+}
+
+void main() {
+  vec3 albedo = u_color.rgb * v_col;
+  if (u_unlit > 0.5) {
+    vec3 col = albedo + u_emissive;
+    float fogF = u_fogDensity > 0.0 ? clamp(exp(-u_fogDensity * length(u_camPos - v_world)), 0.0, 1.0) : 1.0;
+    out_color = vec4(mix(u_fogColor, col, fogF), u_color.a);
+    return;
+  }
+  vec3 n = normalize(v_nrm);
+  float hemi = n.y * 0.5 + 0.5;
+  vec3 ambient = mix(u_ground, u_sky, hemi);
+  float ndl = max(dot(n, normalize(u_lightDir)), 0.0);
+  float sh = shadowAt();
+  vec3 diffuse = u_lightColor * ndl * sh;
+  vec3 lit = albedo * (ambient + diffuse) + u_emissive;
+  if (u_shininess > 1.5) {
+    vec3 viewDir = normalize(u_camPos - v_world);
+    vec3 halfDir = normalize(normalize(u_lightDir) + viewDir);
+    float spec = pow(max(dot(n, halfDir), 0.0), u_shininess) * sh;
+    lit += u_lightColor * spec * 0.35;
+  }
+  float fogF = u_fogDensity > 0.0 ? clamp(exp(-u_fogDensity * length(u_camPos - v_world)), 0.0, 1.0) : 1.0;
+  out_color = vec4(mix(u_fogColor, lit, fogF), u_color.a);
+}
+"""
+}
+
+priv fn shadow_vs() -> str {
+    """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+uniform mat4 u_lightVP;
+uniform mat4 u_model;
+out float v_depth;
+void main() {
+  vec4 clip = u_lightVP * (u_model * vec4(a_pos, 1.0));
+  gl_Position = clip;
+  v_depth = clip.z / max(clip.w, 0.0001);
+}
+"""
+}
+
+priv fn shadow_fs() -> str {
+    """
+#version 300 es
+precision highp float;
+in float v_depth;
+out vec4 out_color;
+void main() {
+  float d = clamp(v_depth, 0.0, 1.0);
+  out_color = vec4(d, d, d, 1.0);
+}
+"""
+}
+
+priv fn blob_vs() -> str {
+    """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=2) in vec3 a_col;
+uniform mat4 u_viewProj;
+uniform mat4 u_model;
+out vec2 v_uv;
+void main() {
+  v_uv = a_col.xy;
+  gl_Position = u_viewProj * (u_model * vec4(a_pos, 1.0));
+}
+"""
+}
+
+priv fn blob_fs() -> str {
+    """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 out_color;
+void main() {
+  vec2 p = v_uv * 2.0 - 1.0;
+  float d = length(p);
+  float a = smoothstep(1.0, 0.2, d) * 0.35;
+  if (a < 0.01) discard;
+  out_color = vec4(0.0, 0.0, 0.0, a);
+}
+"""
+}
