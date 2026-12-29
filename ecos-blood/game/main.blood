@@ -1,0 +1,179 @@
+/// Entrada WASM del juego. El agente de juego reemplaza `Game` / `update`.
+/// El stub actual solo instala la demo del motor (cubo lit) y reenvía frames.
+namespace ecos.game
+
+/// Estado del juego (vacío por ahora — listo para Toki / valle / eco).
+struct Game {
+    engine: ecos.engine.Engine
+    input: ecos.engine.Input
+    keys_down: u32
+    last_beep: Option<ecos.engine.Beep>
+    last_hud: str
+}
+
+/// Marcador de cdylib / wasm (el host JS no lo llama).
+pub fn root(_flag: u32) -> u32 { 1u32 }
+
+fn Game.new() -> Game {
+    let engine = ecos.engine.Engine.new()
+    engine.install_stub_demo()
+    Game {
+        engine,
+        input: ecos.engine.Input.empty(),
+        keys_down: 0u32,
+        last_beep: .None,
+        last_hud: "Stub Ecos — cubo Lambert (Blood)",
+    }
+}
+
+/// Aquí el agente de juego pondrá movimiento, cámara 3ª persona, eco, HUD, etc.
+fn Game.update(mut g: Game, info: ecos.engine.FrameInfo) {
+    let _ = info
+    let _ = g.input
+    // Intencional: sin lógica de juego todavía.
+}
+
+const KEY: std.hot.BoxKey<Game> = std.hot.box_key<Game>()
+
+fn open(h: u64) -> (std.hot.BoxLease<Game>, Game) {
+    match std.hot.try_box_ticket<Game>(h, KEY) {
+        .Claimed(ticket) => std.hot.box_open<Game>(move ticket)
+        .Invalid | .Busy => {
+            assert false
+            open(h)
+        }
+    }
+}
+
+fn close(move lease: std.hot.BoxLease<Game>, move g: Game) {
+    std.hot.box_restore<Game>(move lease, move g)
+}
+
+@export("ecos_boot")
+pub fn ecos_boot() -> u64 {
+    std.hot.box_new<Game>(Game.new())
+}
+
+@export("ecos_free")
+pub fn ecos_free(h: u64) {
+    let _ = std.hot.box_take<Game>(h)
+}
+
+/// `code` usa las constantes `ecos.engine.KEY_*` (no keyCode DOM).
+@export("ecos_key")
+pub fn ecos_key(h: u64, code: u32, down: u32) {
+    if code == 0u32 || code > 31u32 { return }
+    let (lease, g) = open(h)
+    let bit = 1u32 << code
+    if down != 0u32 {
+        g.keys_down |= bit
+        g.input.keys_pressed |= bit
+    } else {
+        g.keys_down &= ~bit
+        g.input.keys_released |= bit
+    }
+    g.input.keys_down = g.keys_down
+    close(move lease, move g)
+}
+
+/// `kind`: 0 move, 1 down, 2 up. `x`/`y` en CSS px del canvas.
+@export("ecos_pointer")
+pub fn ecos_pointer(h: u64, kind: u32, x: f32, y: f32, _id: u32) {
+    let (lease, g) = open(h)
+    g.input.pointer_x = x
+    g.input.pointer_y = y
+    if kind == 1u32 {
+        g.input.pointer_down = true
+        g.input.interact = true
+    } else if kind == 2u32 {
+        g.input.pointer_down = false
+    }
+    close(move lease, move g)
+}
+
+/// Codifica un frame BWGL en `out`. Devuelve bytes escritos (o necesarios).
+/// Tras el frame, `ecos_take_beep` / `ecos_hud_len` leen efectos colaterales.
+@export("ecos_frame")
+pub fn ecos_frame(
+    h: u64,
+    dt: f32,
+    css_w: f32,
+    css_h: f32,
+    dpr: f32,
+    mut out: [u8],
+) -> u32 {
+    let (lease, g) = open(h)
+    rebuild_axes(mut g)
+    let info = ecos.engine.FrameInfo {
+        dt,
+        time: g.engine.time + dt,
+        css_w,
+        css_h,
+        dpr,
+    }
+    g.update(info)
+    let (n, fout) = g.engine.render_frame(info, g.input, mut out)
+    g.last_beep = fout.beep
+    if !fout.hud.is_empty() {
+        g.last_hud = fout.hud
+    }
+    // Limpia edges de teclas tras el frame.
+    g.input.keys_pressed = 0u32
+    g.input.keys_released = 0u32
+    g.input.interact = false
+    g.input.look_x = 0.0
+    g.input.look_y = 0.0
+    close(move lease, move g)
+    n
+}
+
+/// Escribe freq/dur/gain del beep pendiente en `out[0..3]`. Lo consume.
+@export("ecos_take_beep")
+pub fn ecos_take_beep(h: u64, mut out: [f32]) -> u32 {
+    let (lease, g) = open(h)
+    let n = 0u32
+    if g.last_beep is .Some(b) {
+        if out.len() >= 3u64 {
+            out[0] = b.freq_hz
+            out[1] = b.dur_s
+            out[2] = b.gain
+            n = 3u32
+        }
+        g.last_beep = .None
+    }
+    close(move lease, move g)
+    n
+}
+
+/// Copia el HUD UTF-8 a `out`; devuelve bytes escritos.
+@export("ecos_hud")
+pub fn ecos_hud(h: u64, mut out: [u8]) -> u32 {
+    let (lease, g) = open(h)
+    let raw = std.bytes.of_str(g.last_hud)
+    let n = if raw.len() < out.len() { raw.len() } else { out.len() }
+    for i in 0..n {
+        out[i] = raw[i]
+    }
+    close(move lease, move g)
+    n.to_u32()
+}
+
+fn rebuild_axes(mut g: Game) {
+    let left = ecos.engine.Input.key_down(g.input, ecos.engine.KEY_A)
+        || ecos.engine.Input.key_down(g.input, ecos.engine.KEY_LEFT)
+    let right = ecos.engine.Input.key_down(g.input, ecos.engine.KEY_D)
+        || ecos.engine.Input.key_down(g.input, ecos.engine.KEY_RIGHT)
+    let up = ecos.engine.Input.key_down(g.input, ecos.engine.KEY_W)
+        || ecos.engine.Input.key_down(g.input, ecos.engine.KEY_UP)
+    let down = ecos.engine.Input.key_down(g.input, ecos.engine.KEY_S)
+        || ecos.engine.Input.key_down(g.input, ecos.engine.KEY_DOWN)
+    let mx: f32 = 0.0
+    let my: f32 = 0.0
+    if left { mx -= 1.0 }
+    if right { mx += 1.0 }
+    if up { my += 1.0 }
+    if down { my -= 1.0 }
+    g.input.move_x = mx
+    g.input.move_y = my
+    g.input.keys_down = g.keys_down
+}

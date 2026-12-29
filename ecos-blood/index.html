@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ecos (Blood) — stub</title>
+<meta name="description" content="Puerto experimental de Ecos de la Sierra en Blood (WASM + WebGL2). Stub del motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../assets/style.css">
+<style>
+  :root { --ecos-sky: #8cb8eb; }
+  html, body { height: 100%; margin: 0; }
+  body.ecos {
+    background: #0e141c;
+    color: #f2f5f8;
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  .stage {
+    position: fixed; inset: 0;
+    display: grid;
+    grid-template-rows: 1fr auto;
+  }
+  #gl {
+    width: 100%; height: 100%;
+    display: block;
+    background: var(--ecos-sky);
+    outline: none;
+    touch-action: none;
+  }
+  .bar {
+    display: flex; flex-wrap: wrap; gap: .75rem 1.25rem;
+    align-items: baseline;
+    padding: .65rem 1rem;
+    background: rgba(8, 12, 18, .88);
+    border-top: 2px solid #2a3544;
+    font-size: 1rem;
+  }
+  #hud { font-weight: 700; }
+  #status { opacity: .8; font-size: .95rem; }
+  .hint { opacity: .65; font-size: .9rem; }
+  a.back { color: #c9e4ff; }
+</style>
+</head>
+<body class="ecos">
+<a class="skip" href="#gl">Saltar al canvas</a>
+<div class="stage">
+  <canvas id="gl" tabindex="0" aria-label="Escena 3D Ecos (stub Blood)"></canvas>
+  <div class="bar" role="status">
+    <span id="hud">Cargando…</span>
+    <span id="status">…</span>
+    <span class="hint">WASD / flechas · Shift · Espacio · E</span>
+    <a class="back hint" href="../">← Experimentos</a>
+  </div>
+</div>
+<script type="module" src="js/ecos-host.js"></script>
+</body>
+</html>

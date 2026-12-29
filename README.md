@@ -10,6 +10,7 @@
 - `smart-car-4wd/deck.css` y `smart-car-4wd/deck.js`: estilos y navegación de la presentación.
 - `smart-car-4wd/guia.html`: guía detallada en texto, con el código oficial del kit y programas de prueba.
 - `smart-car-4wd/img/`: fotos (Wikimedia Commons, créditos en la última parte de la presentación), imágenes del kit (TodoMicro) e ilustraciones SVG propias.
+- `ecos-blood/`: experimento Blood → WASM + WebGL2 (contrato del motor + stub de cubo lit). Ver `ecos-blood/README.md` y `CONTRACT.md`.
 - `.github/workflows/pages.yml`: despliegue a Pages en cada push a `main` (y manual).
 
 ## Publicar

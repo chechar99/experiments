@@ -1,0 +1,13 @@
+/// Juego Ecos (Blood + WASM). Depende solo del contrato `ecos.engine`.
+Package {
+    name: "ecos.game"
+    version: "0.1.0"
+    entry: "ecos.game.root"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "ecos.engine", source: .Path { path: "../engine" } }
+    ]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["ecos_*"] }
+}

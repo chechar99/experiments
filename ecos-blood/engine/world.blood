@@ -1,0 +1,624 @@
+/// Implementación stub del motor (contrato): grafo mínimo + clear + cubo Lambert.
+/// Sustituir el cuerpo de estos métodos es trabajo del agente de motor;
+/// las firmas públicas son el contrato que usa el juego.
+namespace ecos.engine
+
+priv const MAX_OBJECTS: u64 = 256u64
+priv const MAX_MESHES: u64 = 32u64
+priv const MAX_MATERIALS: u64 = 32u64
+priv const MAX_TERRAINS: u64 = 4u64
+
+priv const PROG_LIT: u32 = 1u32
+priv const VBO_CUBE: u32 = 1u32
+
+priv const VERT_STRIDE: u32 = 24u32 // pos3 + nrm3, bytes
+priv const CUBE_FLOATS: u64 = 36u64 * 6u64 // 36 verts * 6 floats
+
+/// Estado del motor. Opaco para el juego salvo los métodos `pub` de abajo.
+pub struct Engine {
+    pub settings: RenderSettings
+    pub camera: Camera
+    pub sun: DirLight
+    pub ambient: AmbientLight
+    pub time: f32
+    priv objects: Vec<Object>
+    priv meshes: Vec<MeshGpu>
+    priv materials: Vec<MaterialDesc>
+    priv terrains: Vec<TerrainStore>
+    priv free_objects: Vec<u32>
+    priv gpu_ready: bool
+    priv beep: Option<Beep>
+    priv hud: str
+    priv demo_yaw: f32
+}
+
+priv struct Object {
+    alive: bool
+    parent: ObjectId
+    local: Transform
+    mesh: MeshId
+    material: MaterialId
+    visible: bool
+}
+
+priv struct MeshGpu {
+    kind: MeshKind
+    terrain: TerrainId
+    vbo_id: u32
+    vertex_count: u32
+    uploaded: bool
+}
+
+priv enum MeshKind {
+    Empty
+    Box
+    Sphere
+    Plane
+    Cylinder
+    Cone
+    Terrain
+    Custom
+}
+
+priv struct TerrainStore {
+    desc: TerrainDesc
+    samples: Vec<f32>
+}
+
+/// Crea un motor vacío con cielo claro y un sol por defecto.
+pub fn Engine.new() -> Engine {
+    Engine {
+        settings: RenderSettings.default(),
+        camera: Camera.default(),
+        sun: DirLight.default_sun(),
+        ambient: AmbientLight.default(),
+        time: 0.0,
+        objects: [],
+        meshes: [],
+        materials: [],
+        terrains: [],
+        free_objects: [],
+        gpu_ready: false,
+        beep: .None,
+        hud: "",
+        demo_yaw: 0.0,
+    }
+}
+
+/// Escena de humo: un cubo tan iluminado en el origen (para validar el stub).
+pub fn Engine.install_stub_demo(mut e: Engine) {
+    let mat = e.create_material(MaterialDesc.lambert(Color.rgb(0.85, 0.55, 0.25)))
+    let mesh = e.create_box(1.0, 1.0, 1.0)
+    let obj = e.spawn(OBJECT_NONE, Transform.from_pos(math.Vec3.new(0.0, 0.5, 0.0)))
+    e.set_mesh(obj, mesh)
+    e.set_material(obj, mat)
+    e.set_camera(Camera {
+        eye: math.Vec3.new(3.5, 2.8, 5.0),
+        target: math.Vec3.new(0.0, 0.5, 0.0),
+        up: math.Vec3.Y,
+        fov_y: 0.9,
+        z_near: 0.1,
+        z_far: 100.0,
+    })
+    e.set_hud("Stub Ecos — cubo Lambert (Blood)")
+}
+
+// ── Escena / objetos ────────────────────────────────────────────────────────
+
+/// Crea un objeto hijo de `parent` (`OBJECT_NONE` = raíz). Devuelve su id.
+pub fn Engine.spawn(mut e: Engine, parent: ObjectId, local: Transform) -> ObjectId {
+    let id = if e.free_objects.len() > 0 {
+        e.free_objects.pop() ?? 0u32
+    } else {
+        let raw = (e.objects.len() + 1u64).to_u32()
+        e.objects.push(Object {
+            alive: false,
+            parent: OBJECT_NONE,
+            local: Transform.identity(),
+            mesh: MESH_NONE,
+            material: MATERIAL_NONE,
+            visible: true,
+        })
+        raw
+    }
+    let idx = id.to_u64() - 1u64
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    if slot.len() == 0 { return OBJECT_NONE }
+    slot[0] = Object {
+        alive: true,
+        parent,
+        local,
+        mesh: MESH_NONE,
+        material: MATERIAL_NONE,
+        visible: true,
+    }
+    ObjectId { raw: id }
+}
+
+/// Elimina un objeto (no elimina hijos; el juego debe despawn recursivo).
+pub fn Engine.despawn(mut e: Engine, id: ObjectId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].alive = false
+    e.free_objects.push(id.raw)
+}
+
+pub fn Engine.set_parent(mut e: Engine, id: ObjectId, parent: ObjectId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].parent = parent
+}
+
+pub fn Engine.set_transform(mut e: Engine, id: ObjectId, t: Transform) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].local = t
+}
+
+pub fn Engine.get_transform(e: Engine, id: ObjectId) -> Transform {
+    let .Some(o) = object_ref(e, id) else { return Transform.identity() }
+    o.local
+}
+
+/// Matriz modelo mundo (recorre padres). Stub O(profundidad).
+pub fn Engine.world_matrix(e: Engine, id: ObjectId) -> math.Mat4 {
+    let m = math.Mat4.IDENTITY
+    let cur = id
+    loop {
+        if cur.raw == 0u32 { break }
+        let .Some(o) = object_ref(e, cur) else { break }
+        let local = mat_from_transform(o.local)
+        m = math.Mat4.mul(local, m)
+        cur = o.parent
+    }
+    m
+}
+
+pub fn Engine.set_mesh(mut e: Engine, id: ObjectId, mesh: MeshId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].mesh = mesh
+}
+
+pub fn Engine.set_material(mut e: Engine, id: ObjectId, mat: MaterialId) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].material = mat
+}
+
+pub fn Engine.set_visible(mut e: Engine, id: ObjectId, visible: bool) {
+    let .Some(idx) = object_index(e, id) else { return }
+    let slot = e.objects.slice_mut(idx, idx + 1u64)
+    slot[0].visible = visible
+}
+
+// ── Cámara / luces / entorno ────────────────────────────────────────────────
+
+pub fn Engine.set_camera(mut e: Engine, cam: Camera) { e.camera = cam }
+
+pub fn Engine.camera(e: Engine) -> Camera { e.camera }
+
+pub fn Engine.set_sun(mut e: Engine, light: DirLight) { e.sun = light }
+
+pub fn Engine.set_ambient(mut e: Engine, a: AmbientLight) { e.ambient = a }
+
+pub fn Engine.set_settings(mut e: Engine, s: RenderSettings) { e.settings = s }
+
+pub fn Engine.set_fog(mut e: Engine, fog: Fog) { e.settings.fog = fog }
+
+pub fn Engine.set_shadows(mut e: Engine, mode: ShadowMode) { e.settings.shadows = mode }
+
+pub fn Engine.set_tonemap(mut e: Engine, mode: Tonemap) { e.settings.tonemap = mode }
+
+pub fn Engine.set_bloom(mut e: Engine, enabled: bool) { e.settings.bloom = enabled }
+
+// ── Materiales ──────────────────────────────────────────────────────────────
+
+pub fn Engine.create_material(mut e: Engine, desc: MaterialDesc) -> MaterialId {
+    if e.materials.len() >= MAX_MATERIALS { return MATERIAL_NONE }
+    e.materials.push(desc)
+    MaterialId { raw: e.materials.len().to_u32() }
+}
+
+pub fn Engine.set_material_desc(mut e: Engine, id: MaterialId, desc: MaterialDesc) {
+    if id.raw == 0u32 { return }
+    let idx = id.raw.to_u64() - 1u64
+    if idx < e.materials.len() { e.materials[idx] = desc }
+}
+
+// ── Geometrías ──────────────────────────────────────────────────────────────
+
+/// Caja centrada en origen local, tamaños en metros.
+pub fn Engine.create_box(mut e: Engine, sx: f32, sy: f32, sz: f32) -> MeshId {
+    // Stub: solo registra kind Box; el VBO unitario se escala por el transform.
+    let _ = (sx, sy, sz)
+    push_mesh(mut e, move .Box, TERRAIN_NONE, VBO_CUBE, 36u32)
+}
+
+/// Esfera (UV). Stub: mismo cubo placeholder hasta el motor completo.
+pub fn Engine.create_sphere(mut e: Engine, radius: f32, _segments: u32) -> MeshId {
+    let _ = radius
+    push_mesh(mut e, move .Sphere, TERRAIN_NONE, VBO_CUBE, 36u32)
+}
+
+/// Plano XZ centrado, normal +Y.
+pub fn Engine.create_plane(mut e: Engine, sx: f32, sz: f32) -> MeshId {
+    let _ = (sx, sz)
+    push_mesh(mut e, move .Plane, TERRAIN_NONE, VBO_CUBE, 36u32)
+}
+
+/// Cilindro eje Y. Stub placeholder.
+pub fn Engine.create_cylinder(mut e: Engine, radius: f32, height: f32, _segments: u32) -> MeshId {
+    let _ = (radius, height)
+    push_mesh(mut e, move .Cylinder, TERRAIN_NONE, VBO_CUBE, 36u32)
+}
+
+/// Cono eje Y, base en y=0. Stub placeholder.
+pub fn Engine.create_cone(mut e: Engine, radius: f32, height: f32, _segments: u32) -> MeshId {
+    let _ = (radius, height)
+    push_mesh(mut e, move .Cone, TERRAIN_NONE, VBO_CUBE, 36u32)
+}
+
+/// Registra un heightmap. `samples.len()` debe ser `res_x * res_z`.
+/// Devuelve id de terreno; crear mesh con `create_terrain_mesh`.
+pub fn Engine.create_terrain(mut e: Engine, desc: TerrainDesc, samples: [f32]) -> TerrainId {
+    if e.terrains.len() >= MAX_TERRAINS { return TERRAIN_NONE }
+    let expect = desc.res_x.to_u64() * desc.res_z.to_u64()
+    let data = Vec.with_capacity<f32>(expect)
+    let n = if samples.len() < expect { samples.len() } else { expect }
+    for i in 0..n { data.push(samples[i]) }
+    while data.len() < expect { data.push(0.0) }
+    e.terrains.push(TerrainStore { desc, samples: move data })
+    TerrainId { raw: e.terrains.len().to_u32() }
+}
+
+/// Mesh dibujable asociado a un terreno ya creado.
+pub fn Engine.create_terrain_mesh(mut e: Engine, terrain: TerrainId) -> MeshId {
+    push_mesh(mut e, move .Terrain, terrain, 0u32, 0u32)
+}
+
+/// Altura Y mundo del terreno en `(x,z)` mundo, asumiendo el terreno en origen
+/// con su `Transform` identidad. Fuera del bounds: `height_offset`.
+pub fn Engine.terrain_height(e: Engine, terrain: TerrainId, x: f32, z: f32) -> f32 {
+    if terrain.raw == 0u32 { return 0.0 }
+    let idx = terrain.raw.to_u64() - 1u64
+    if idx >= e.terrains.len() { return 0.0 }
+    let t = e.terrains[idx]
+    let desc = t.desc
+    let hx = desc.size_x * 0.5
+    let hz = desc.size_z * 0.5
+    let u = (x + hx) / desc.size_x
+    let v = (z + hz) / desc.size_z
+    if u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0 {
+        return desc.height_offset
+    }
+    let fx = u * (desc.res_x.to_f32() - 1.0)
+    let fz = v * (desc.res_z.to_f32() - 1.0)
+    let x0 = fx.to_u32()
+    let z0 = fz.to_u32()
+    let x1 = if x0 + 1u32 < desc.res_x { x0 + 1u32 } else { x0 }
+    let z1 = if z0 + 1u32 < desc.res_z { z0 + 1u32 } else { z0 }
+    let tx = fx - x0.to_f32()
+    let tz = fz - z0.to_f32()
+    let s00 = sample_at(t, x0, z0)
+    let s10 = sample_at(t, x1, z0)
+    let s01 = sample_at(t, x0, z1)
+    let s11 = sample_at(t, x1, z1)
+    let s0 = s00 + (s10 - s00) * tx
+    let s1 = s01 + (s11 - s01) * tx
+    let s = s0 + (s1 - s0) * tz
+    s * desc.height_scale + desc.height_offset
+}
+
+// ── Targets / passes (extensibilidad; stub no-op) ───────────────────────────
+
+/// Crea un render target. Stub devuelve id sintético sin GPU real.
+pub fn Engine.create_target(
+    mut e: Engine, _w: u32, _h: u32, _format: TargetFormat
+) -> RenderTargetId {
+    let _ = e
+    RenderTargetId { raw: 1u32 }
+}
+
+/// Registra un pass. Stub: id sintético.
+pub fn Engine.add_pass(mut e: Engine, _desc: PassDesc) -> PassId {
+    let _ = e
+    PassId { raw: 1u32 }
+}
+
+// ── Audio / HUD ─────────────────────────────────────────────────────────────
+
+/// Encola un beep para que el host JS lo reproduzca tras el frame.
+pub fn Engine.play_beep(mut e: Engine, beep: Beep) {
+    e.beep = .Some(beep)
+}
+
+pub fn Engine.set_hud(mut e: Engine, text: str) {
+    e.hud = text.clone()
+}
+
+// ── Frame ───────────────────────────────────────────────────────────────────
+
+/// Avanza el stub (rota el cubo demo) y codifica un frame BWGL en `out`.
+/// Devuelve bytes escritos. Si `out` es corto, devuelve el tamaño necesario
+/// (el host debe realocar y reintentar, estilo blood-web).
+pub fn Engine.render_frame(
+    mut e: Engine,
+    info: FrameInfo,
+    _input: Input,
+    mut out: [u8],
+) -> (u32, FrameOut) {
+    e.time += info.dt
+    e.demo_yaw += info.dt * 0.7
+    // Rota el primer objeto vivo (cubo demo).
+    if e.objects.len() > 0 {
+        let slot = e.objects.slice_mut(0u64, 1u64)
+        if slot.len() > 0 && slot[0].alive {
+            let pos = slot[0].local.position
+            let scale = slot[0].local.scale
+            slot[0].local = Transform {
+                position: pos,
+                rotation: math.Quat.from_axis_angle(math.Vec3.Y, e.demo_yaw),
+                scale,
+            }
+        }
+    }
+
+    let bytes = encode_frame(mut e, info)
+    let n = bytes.len().to_u32()
+    if out.len() < bytes.len() {
+        let fout = take_frame_out(mut e)
+        return (n, fout)
+    }
+    for i in 0..bytes.len() {
+        out[i] = bytes[i]
+    }
+    let fout = take_frame_out(mut e)
+    (n, fout)
+}
+
+// ── Internals ───────────────────────────────────────────────────────────────
+
+priv fn take_frame_out(mut e: Engine) -> FrameOut {
+    let beep = e.beep
+    e.beep = .None
+    FrameOut { beep, hud: e.hud.clone() }
+}
+
+priv fn object_index(e: Engine, id: ObjectId) -> Option<u64> {
+    if id.raw == 0u32 { return .None }
+    let idx = id.raw.to_u64() - 1u64
+    if idx >= e.objects.len() { return .None }
+    if !e.objects[idx].alive { return .None }
+    .Some(idx)
+}
+
+priv fn object_ref(e: Engine, id: ObjectId) -> Option<view Object> {
+    let .Some(idx) = object_index(e, id) else { return .None }
+    e.objects.get_view(idx)
+}
+
+priv fn push_mesh(
+    mut e: Engine, move kind: MeshKind, terrain: TerrainId, vbo: u32, verts: u32
+) -> MeshId {
+    if e.meshes.len() >= MAX_MESHES { return MESH_NONE }
+    e.meshes.push(MeshGpu {
+        kind,
+        terrain,
+        vbo_id: vbo,
+        vertex_count: verts,
+        uploaded: false,
+    })
+    MeshId { raw: e.meshes.len().to_u32() }
+}
+
+priv fn sample_at(t: TerrainStore, x: u32, z: u32) -> f32 {
+    let i = z.to_u64() * t.desc.res_x.to_u64() + x.to_u64()
+    if i >= t.samples.len() { return 0.0 }
+    t.samples[i]
+}
+
+priv fn mat_from_transform(t: Transform) -> math.Mat4 {
+    math.Mat4.from_scale_rotation_translation(t.scale, t.rotation, t.position)
+}
+
+priv fn mat4_f32(m: math.Mat4) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(16u64)
+    push_vec4(mut v, m.x_axis)
+    push_vec4(mut v, m.y_axis)
+    push_vec4(mut v, m.z_axis)
+    push_vec4(mut v, m.w_axis)
+    v
+}
+
+priv fn push_vec4(mut v: Vec<f32>, a: math.Vec4) {
+    v.push(a.x)
+    v.push(a.y)
+    v.push(a.z)
+    v.push(a.w)
+}
+
+priv fn encode_frame(mut e: Engine, info: FrameInfo) -> Vec<u8> {
+    let buf = GpuBuf.new()
+    buf.resize(info.css_w, info.css_h, info.dpr)
+    let c = e.settings.clear
+    buf.clear_color(c.r, c.g, c.b, c.a)
+    buf.set_blend(GPU_BLEND_NONE)
+
+    if !e.gpu_ready {
+        buf.create_program(PROG_LIT, lit_vs(), lit_fs())
+        buf.create_buffer(VBO_CUBE, cube_bytes().view_of(), false)
+        e.gpu_ready = true
+        let meshes = e.meshes.slice_mut(0u64, e.meshes.len())
+        for i in 0..meshes.len() {
+            if meshes[i].kind is .Box | .Sphere | .Plane | .Cylinder | .Cone {
+                meshes[i].uploaded = true
+                meshes[i].vbo_id = VBO_CUBE
+                meshes[i].vertex_count = 36u32
+            }
+        }
+    }
+
+    let aspect = if info.css_h > 0.0 { info.css_w / info.css_h } else { 1.0 }
+    let cam = e.camera
+    let view = math.Mat4.look_at_rh(cam.eye, cam.target, cam.up)
+    let proj = math.Mat4.perspective_rh_zo(cam.fov_y, aspect, cam.z_near, cam.z_far)
+    let view_proj = math.Mat4.mul(proj, view)
+
+    let sun_dir = e.sun.direction.normalize_or_zero()
+    // Shader espera dirección hacia la luz (= -direction del sol).
+    let light_dir = math.Vec3.neg(sun_dir)
+
+    buf.use_program(PROG_LIT)
+    buf.uniform_mat4("u_viewProj", mat4_f32(view_proj).view_of())
+    buf.uniform_3f("u_lightDir", light_dir.x, light_dir.y, light_dir.z)
+    buf.uniform_3f(
+        "u_lightColor",
+        e.sun.color.r * e.sun.intensity,
+        e.sun.color.g * e.sun.intensity,
+        e.sun.color.b * e.sun.intensity,
+    )
+    buf.uniform_3f(
+        "u_ambient",
+        e.ambient.sky.r * e.ambient.intensity,
+        e.ambient.sky.g * e.ambient.intensity,
+        e.ambient.sky.b * e.ambient.intensity,
+    )
+    buf.uniform_3f("u_camPos", cam.eye.x, cam.eye.y, cam.eye.z)
+
+    for i in 0..e.objects.len() {
+        let o = e.objects[i]
+        if !o.alive || !o.visible { continue }
+        if o.mesh.raw == 0u32 { continue }
+        let mi = o.mesh.raw.to_u64() - 1u64
+        if mi >= e.meshes.len() { continue }
+        let mesh = e.meshes[mi]
+        if mesh.vertex_count == 0u32 { continue }
+
+        let model = e.world_matrix(ObjectId { raw: (i + 1u64).to_u32() })
+        let color = if o.material.raw > 0u32 {
+            let midx = o.material.raw.to_u64() - 1u64
+            if midx < e.materials.len() { e.materials[midx].color } else { Color.rgb(1.0, 0.0, 1.0) }
+        } else {
+            Color.rgb(0.8, 0.8, 0.8)
+        }
+
+        buf.uniform_mat4("u_model", mat4_f32(model).view_of())
+        buf.uniform_4f("u_color", color.r, color.g, color.b, color.a)
+        buf.bind_attrib(mesh.vbo_id, 0u32, 3u32, VERT_STRIDE, 0u32)
+        buf.bind_attrib(mesh.vbo_id, 1u32, 3u32, VERT_STRIDE, 12u32)
+        buf.draw_arrays(GPU_TRIANGLES, 0u32, mesh.vertex_count)
+    }
+
+    GpuBuf.to_vec(buf)
+}
+
+priv fn lit_vs() -> str {
+    """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_nrm;
+uniform mat4 u_viewProj;
+uniform mat4 u_model;
+out vec3 v_nrm;
+out vec3 v_world;
+void main() {
+  vec4 w = u_model * vec4(a_pos, 1.0);
+  v_world = w.xyz;
+  v_nrm = mat3(u_model) * a_nrm;
+  gl_Position = u_viewProj * w;
+}
+"""
+}
+
+priv fn lit_fs() -> str {
+    """
+#version 300 es
+precision highp float;
+in vec3 v_nrm;
+in vec3 v_world;
+uniform vec4 u_color;
+uniform vec3 u_lightDir;
+uniform vec3 u_lightColor;
+uniform vec3 u_ambient;
+uniform vec3 u_camPos;
+out vec4 out_color;
+void main() {
+  vec3 n = normalize(v_nrm);
+  float ndl = max(dot(n, normalize(u_lightDir)), 0.0);
+  vec3 viewDir = normalize(u_camPos - v_world);
+  vec3 halfDir = normalize(normalize(u_lightDir) + viewDir);
+  float spec = pow(max(dot(n, halfDir), 0.0), 24.0) * 0.25;
+  vec3 lit = u_color.rgb * (u_ambient + u_lightColor * ndl) + u_lightColor * spec;
+  out_color = vec4(lit, u_color.a);
+}
+"""
+}
+
+/// Cubo unitario [-0.5,0.5]^3, 36 vértices (pos+normal).
+priv fn cube_bytes() -> Vec<u8> {
+    let faces = Vec.with_capacity<f32>(CUBE_FLOATS)
+    push_face(mut faces, 0.0, 0.0, 1.0, [
+        -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5,
+        -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5,
+    ])
+    push_face(mut faces, 0.0, 0.0, -1.0, [
+        0.5, -0.5, -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, -0.5,
+        0.5, -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5,
+    ])
+    push_face(mut faces, 1.0, 0.0, 0.0, [
+        0.5, -0.5, 0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5,
+        0.5, -0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5,
+    ])
+    push_face(mut faces, -1.0, 0.0, 0.0, [
+        -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5,
+        -0.5, -0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, -0.5,
+    ])
+    push_face(mut faces, 0.0, 1.0, 0.0, [
+        -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -0.5,
+        -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5, 0.5, -0.5,
+    ])
+    push_face(mut faces, 0.0, -1.0, 0.0, [
+        -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5,
+        -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, -0.5, -0.5, 0.5,
+    ])
+    let b = std.bytes.Bytes.with_capacity(faces.len() * 4u64)
+    for i in 0..faces.len() {
+        b.push_u32_le(std.f32.to_bits(faces[i]))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn push_face(mut faces: Vec<f32>, nx: f32, ny: f32, nz: f32, pos: [f32]) {
+    let i: u64 = 0
+    while i + 2u64 < pos.len() {
+        faces.push(pos[i])
+        faces.push(pos[i + 1u64])
+        faces.push(pos[i + 2u64])
+        faces.push(nx)
+        faces.push(ny)
+        faces.push(nz)
+        i += 3u64
+    }
+}
+
+test "terrain_height_flat" {
+    let e = Engine.new()
+    let desc = TerrainDesc {
+        res_x: 2u32,
+        res_z: 2u32,
+        size_x: 10.0,
+        size_z: 10.0,
+        height_scale: 1.0,
+        height_offset: 0.0,
+    }
+    let tid = e.create_terrain(desc, [2.0, 2.0, 2.0, 2.0])
+    assert e.terrain_height(tid, 0.0, 0.0) == 2.0
+}
+
+test "spawn_and_material" {
+    let e = Engine.new()
+    e.install_stub_demo()
+    assert e.objects.len() == 1
+}

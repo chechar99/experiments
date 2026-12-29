@@ -1,0 +1,378 @@
+/// Contrato público del motor Ecos.
+///
+/// # Sistema de coordenadas y unidades
+/// - **Y-up**, mano derecha (como Three.js / OpenGL).
+/// - Unidades en **metros**. Ángulos en **radianes**.
+/// - Colores lineales en `[0,1]` (RGB). El stub escribe directo al canvas;
+///   el camino HDR futuro renderiza a un target float y aplica tone mapping.
+/// - Transforms locales: `T * R * S` (escala, luego rotación, luego traslación).
+/// - Cámara: proyección perspectiva RH, clip depth `[0,1]` (`perspective_rh_zo`).
+///
+/// # Extensibilidad (reservado)
+/// Handles de `RenderTarget` / `PassId` y `MaterialKind` dejan sitio para
+/// PBR, shadow maps, bloom y tonemapping sin romper el contrato del juego.
+/// Hoy el stub ignora passes avanzados y dibuja un forward Lambert simple.
+namespace ecos.engine
+
+// ── Identificadores opacos ──────────────────────────────────────────────────
+
+/// Nodo del grafo de escena (transform + hijos + mesh opcional).
+@derive(Copy, Eq, Show)
+pub struct ObjectId {
+    pub raw: u32
+}
+
+/// Geometría GPU (caja, esfera, terreno, …).
+@derive(Copy, Eq, Show)
+pub struct MeshId {
+    pub raw: u32
+}
+
+/// Material lit / unlit / PBR (extensible).
+@derive(Copy, Eq, Show)
+pub struct MaterialId {
+    pub raw: u32
+}
+
+/// Heightmap registrado; sirve para dibujar y para `terrain_height`.
+@derive(Copy, Eq, Show)
+pub struct TerrainId {
+    pub raw: u32
+}
+
+/// Textura o framebuffer offscreen (HDR, sombras, bloom). Stub: sin-op.
+@derive(Copy, Eq, Show)
+pub struct RenderTargetId {
+    pub raw: u32
+}
+
+/// Paso de un grafo de render futuro. Stub: sin-op.
+@derive(Copy, Eq, Show)
+pub struct PassId {
+    pub raw: u32
+}
+
+pub const OBJECT_NONE: ObjectId = ObjectId { raw: 0u32 }
+pub const MESH_NONE: MeshId = MeshId { raw: 0u32 }
+pub const MATERIAL_NONE: MaterialId = MaterialId { raw: 0u32 }
+pub const TERRAIN_NONE: TerrainId = TerrainId { raw: 0u32 }
+
+// ── Tipos de valor ──────────────────────────────────────────────────────────
+
+/// Color RGB lineal + alfa. Valores típicos en `[0,1]`; HDR puede superar 1.
+@derive(Copy)
+pub struct Color {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub a: f32
+}
+
+pub fn Color.rgb(r: f32, g: f32, b: f32) -> Color {
+    Color { r, g, b, a: 1.0 }
+}
+
+pub fn Color.rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
+    Color { r, g, b, a }
+}
+
+/// Transform TRS local. `rotation` es un cuaternión Hamilton `(x,y,z,w)`.
+@derive(Copy)
+pub struct Transform {
+    pub position: math.Vec3
+    pub rotation: math.Quat
+    pub scale: math.Vec3
+}
+
+pub fn Transform.identity() -> Transform {
+    Transform {
+        position: math.Vec3.ZERO,
+        rotation: math.Quat.IDENTITY,
+        scale: math.Vec3.ONE,
+    }
+}
+
+pub fn Transform.from_pos(p: math.Vec3) -> Transform {
+    Transform {
+        position: p,
+        rotation: math.Quat.IDENTITY,
+        scale: math.Vec3.ONE,
+    }
+}
+
+/// Cámara perspectiva. `eye` / `target` en metros mundo; `fov_y` en radianes.
+@derive(Copy)
+pub struct Camera {
+    pub eye: math.Vec3
+    pub target: math.Vec3
+    pub up: math.Vec3
+    pub fov_y: f32
+    pub z_near: f32
+    pub z_far: f32
+}
+
+pub fn Camera.default() -> Camera {
+    Camera {
+        eye: math.Vec3.new(0.0, 4.0, 10.0),
+        target: math.Vec3.ZERO,
+        up: math.Vec3.Y,
+        fov_y: 0.9,
+        z_near: 0.1,
+        z_far: 200.0,
+    }
+}
+
+/// Sol direccional. `direction` apunta **hacia** la escena (desde el sol).
+@derive(Copy)
+pub struct DirLight {
+    pub direction: math.Vec3
+    pub color: Color
+    pub intensity: f32
+}
+
+pub fn DirLight.default_sun() -> DirLight {
+    DirLight {
+        direction: math.Vec3.new(-0.4, -1.0, -0.3).normalize_or_zero(),
+        color: Color.rgb(1.0, 0.96, 0.9),
+        intensity: 1.1,
+    }
+}
+
+/// Ambiente / hemisferio simple (cielo + suelo).
+@derive(Copy)
+pub struct AmbientLight {
+    pub sky: Color
+    pub ground: Color
+    pub intensity: f32
+}
+
+pub fn AmbientLight.default() -> AmbientLight {
+    AmbientLight {
+        sky: Color.rgb(0.55, 0.7, 0.95),
+        ground: Color.rgb(0.25, 0.22, 0.18),
+        intensity: 0.35,
+    }
+}
+
+/// Niebla exponencial / lineal. `density` ~ 1/metros para exp.
+@derive(Copy)
+pub struct Fog {
+    pub enabled: bool
+    pub color: Color
+    pub near: f32
+    pub far: f32
+    pub density: f32
+}
+
+pub fn Fog.off() -> Fog {
+    Fog {
+        enabled: false,
+        color: Color.rgb(0.7, 0.8, 0.9),
+        near: 20.0,
+        far: 120.0,
+        density: 0.02,
+    }
+}
+
+/// Cómo se sombrean los objetos. Stub: `.Off` o `.Blob` (círculo bajo el mesh).
+@derive(Copy, Eq, Show)
+pub enum ShadowMode {
+    Off
+    Blob
+    /// Shadow map direccional (futuro).
+    Map
+    /// Cascaded shadow maps (futuro).
+    Cascades
+}
+
+/// Tone mapping al presentar (futuro HDR). Stub: `.None` (salida directa).
+@derive(Copy, Eq, Show)
+pub enum Tonemap {
+    None
+    Reinhard
+    Aces
+}
+
+/// Familia de material. Stub implementa `Lambert` (y trata Blinn como Lambert).
+@derive(Copy, Eq, Show)
+pub enum MaterialKind {
+    Unlit
+    Lambert
+    BlinnPhong
+    /// Metallic-roughness PBR (futuro).
+    PbrMetallicRoughness
+}
+
+/// Parámetros de material. Campos PBR / especular se ignoran en el stub Lambert.
+@derive(Copy)
+pub struct MaterialDesc {
+    pub kind: MaterialKind
+    pub color: Color
+    pub emissive: Color
+    pub shininess: f32
+    pub metalness: f32
+    pub roughness: f32
+    pub cast_shadows: bool
+    pub receive_shadows: bool
+}
+
+pub fn MaterialDesc.lambert(color: Color) -> MaterialDesc {
+    MaterialDesc {
+        kind: .Lambert,
+        color,
+        emissive: Color.rgb(0.0, 0.0, 0.0),
+        shininess: 16.0,
+        metalness: 0.0,
+        roughness: 0.8,
+        cast_shadows: true,
+        receive_shadows: true,
+    }
+}
+
+pub fn MaterialDesc.unlit(color: Color) -> MaterialDesc {
+    MaterialDesc {
+        kind: .Unlit,
+        color,
+        emissive: color,
+        shininess: 1.0,
+        metalness: 0.0,
+        roughness: 1.0,
+        cast_shadows: false,
+        receive_shadows: false,
+    }
+}
+
+/// Descriptor de heightmap. `samples` es row-major, `res_z` filas de `res_x`.
+/// Altura mundo = `samples[i] * height_scale + height_offset` (metros).
+/// El mesh cubre `size_x` × `size_z` metros centrado en el origen local.
+@derive(Copy)
+pub struct TerrainDesc {
+    pub res_x: u32
+    pub res_z: u32
+    pub size_x: f32
+    pub size_z: f32
+    pub height_scale: f32
+    pub height_offset: f32
+}
+
+/// Ajustes globales de presentación / passes.
+@derive(Copy)
+pub struct RenderSettings {
+    pub clear: Color
+    pub shadows: ShadowMode
+    pub tonemap: Tonemap
+    pub bloom: bool
+    pub fog: Fog
+}
+
+pub fn RenderSettings.default() -> RenderSettings {
+    RenderSettings {
+        clear: Color.rgb(0.55, 0.72, 0.92),
+        shadows: .Blob,
+        tonemap: .None,
+        bloom: false,
+        fog: Fog.off(),
+    }
+}
+
+/// Códigos de tecla estables para el juego (no DOM `keyCode`).
+pub const KEY_W: u32 = 1u32
+pub const KEY_A: u32 = 2u32
+pub const KEY_S: u32 = 3u32
+pub const KEY_D: u32 = 4u32
+pub const KEY_UP: u32 = 5u32
+pub const KEY_DOWN: u32 = 6u32
+pub const KEY_LEFT: u32 = 7u32
+pub const KEY_RIGHT: u32 = 8u32
+pub const KEY_SHIFT: u32 = 9u32
+pub const KEY_SPACE: u32 = 10u32
+pub const KEY_E: u32 = 11u32
+pub const KEY_ENTER: u32 = 12u32
+pub const KEY_ESCAPE: u32 = 13u32
+
+/// Estado de entrada de un frame. Ejes en `[-1,1]`; touch en coords canvas CSS.
+@derive(Copy)
+pub struct Input {
+    pub keys_down: u32
+    pub keys_pressed: u32
+    pub keys_released: u32
+    pub move_x: f32
+    pub move_y: f32
+    pub look_x: f32
+    pub look_y: f32
+    pub pointer_x: f32
+    pub pointer_y: f32
+    pub pointer_down: bool
+    pub interact: bool
+}
+
+pub fn Input.empty() -> Input {
+    Input {
+        keys_down: 0u32,
+        keys_pressed: 0u32,
+        keys_released: 0u32,
+        move_x: 0.0,
+        move_y: 0.0,
+        look_x: 0.0,
+        look_y: 0.0,
+        pointer_x: 0.0,
+        pointer_y: 0.0,
+        pointer_down: false,
+        interact: false,
+    }
+}
+
+pub fn Input.key_down(inp: Input, code: u32) -> bool {
+    (inp.keys_down & (1u32 << code)) != 0u32
+}
+
+pub fn Input.key_pressed(inp: Input, code: u32) -> bool {
+    (inp.keys_pressed & (1u32 << code)) != 0u32
+}
+
+/// Info temporal / viewport del frame.
+@derive(Copy)
+pub struct FrameInfo {
+    pub dt: f32
+    pub time: f32
+    pub css_w: f32
+    pub css_h: f32
+    pub dpr: f32
+}
+
+/// Beep corto vía Web Audio (host JS). `freq_hz` típico 400–900; `dur_s` ~0.1.
+@derive(Copy)
+pub struct Beep {
+    pub freq_hz: f32
+    pub dur_s: f32
+    pub gain: f32
+}
+
+pub fn Beep.bark() -> Beep {
+    Beep { freq_hz: 620.0, dur_s: 0.12, gain: 0.2 }
+}
+
+/// Pedidos al host tras un frame (audio, HUD). Hoy solo beep.
+pub struct FrameOut {
+    pub beep: Option<Beep>
+    pub hud: str
+}
+
+pub fn FrameOut.empty() -> FrameOut {
+    FrameOut { beep: .None, hud: "" }
+}
+
+/// Formato de un `RenderTarget` futuro.
+@derive(Copy, Eq, Show)
+pub enum TargetFormat {
+    Rgba8
+    Rgba16F
+    Depth24
+}
+
+/// Descriptor de pass (grafo futuro). Stub lo acepta y no lo ejecuta.
+@derive(Copy)
+pub struct PassDesc {
+    pub target: RenderTargetId
+    pub clear: bool
+}
