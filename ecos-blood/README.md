@@ -56,26 +56,27 @@ python3 -m http.server 8000
 
 Prior art: [blood-web](https://github.com/anomalyco/blood-web), [blood-xr](https://github.com/nearbycoder/blood-xr).
 
-## Qué se portó de Three.js (objetivo / stub)
+## Qué se portó de Three.js
 
-| Three.js | Stub ahora | Motor completo (próximo) |
+| Three.js | Ahora (motor) | Pendiente |
 | --- | --- | --- |
-| Scene / Object3D | `spawn` + parent + TRS | grafo completo |
-| PerspectiveCamera | `Camera` + look_at/perspective | follow 3ª persona (juego) |
-| Box/Sphere/… | API; solo box real | todas + heightmap mesh |
-| MeshLambert/Phong | Lambert + spec simple | Blinn + PBR |
-| Directional + Ambient | sí | + hemisphere blend |
-| Fog / Shadows | API reservada | fog + blob/map |
-| WebGLRenderer | BWGL loop | passes / HDR |
+| Scene / Object3D | `spawn` + parent + TRS + visible | frustum cull |
+| PerspectiveCamera | `Camera` + look_at/perspective | — (follow en juego) |
+| Box/Sphere/Cylinder/Cone/Plane | VBOs reales | — |
+| Heightmap | mesh + `terrain_height` | texturas |
+| MeshLambert/Phong | Lambert + Blinn + emissive | PBR real |
+| Directional + Ambient | sí (hemisferio sky/ground) | point/spot |
+| Fog / Shadows | fog exp2 + blob / map | cascadas / soft better |
+| WebGLRenderer | BWGL + depth (`ecos-gl.js`) | HDR / bloom |
 
-## Mediciones (esta máquina)
+## Mediciones (esta máquina, juego valle+Toki)
 
 | Paso | Tiempo / tamaño |
 | --- | --- |
-| `blood check` incremental | ~5 ms |
-| `blood test` (2) | ~0.59 s |
-| `blood build` wasm `--opt z` | ~1.14 s |
-| `ecos.wasm` | 36 141 B raw · ~15.7 KiB gzip |
+| `blood check` | ok |
+| `blood test` | 4 passed |
+| `blood build` wasm `--opt z` | ~0.6–2.0 s |
+| `ecos.wasm` | ~78.7 KiB raw · ~32.8 KiB gzip |
 
 ## Evaluación honesta de Blood
 

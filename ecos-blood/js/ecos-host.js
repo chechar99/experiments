@@ -59,12 +59,18 @@ async function main() {
   const mod = await WebAssembly.compile(buf);
   const imports = WebAssembly.Module.imports(mod);
   if (imports.length) throw new Error("WASM inesperado: " + imports.length + " imports");
-  const { instance } = await WebAssembly.instantiate(mod, {});
+  // instantiate(Module) → Instance; instantiate(ArrayBuffer) → {module, instance}.
+  const instOrResult = await WebAssembly.instantiate(mod, {});
+  const instance = instOrResult instanceof WebAssembly.Instance
+    ? instOrResult
+    : instOrResult.instance;
   const ex = instance.exports;
   if (ex.__wasm_call_ctors) ex.__wasm_call_ctors();
 
   const handle = ex.ecos_boot();
-  let outCap = 256 * 1024;
+  // Frames con terreno + varias mallas superan 256 KiB; si el primer intento
+  // falla y el motor ya marcó gpu_ready, se pierden los create_program.
+  let outCap = 2 * 1024 * 1024;
   let outPtr = ex.blood_alloc(outCap, 16) >>> 0;
   let beepPtr = ex.blood_alloc(16, 8) >>> 0;
   let hudPtr = ex.blood_alloc(512, 16) >>> 0;

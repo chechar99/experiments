@@ -239,8 +239,10 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const prog = linkProgram(gl, vert, frag);
       if (prog) {
         st.programs.set(id, { gl, prog, uniforms: new Map() });
+        if (!st._loggedProg) { console.info("ecos-gl: linked program " + id + " vsLen=" + vert.length); st._loggedProg = true; }
         if (st.currentProgram === id) gl.useProgram(prog);
       } else {
+        console.error("ecos-gl: program " + id + " failed; vsHead=" + JSON.stringify(vert.slice(0, 48)) + " fsHead=" + JSON.stringify(frag.slice(0, 48)) + " vsLen=" + vert.length + " fsLen=" + frag.length);
         st.programs.delete(id);
         if (st.currentProgram === id) st.currentProgram = null;
       }
@@ -250,8 +252,14 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       if (entry) {
         st.currentProgram = id;
         gl.useProgram(entry.prog);
+        if (!st._loggedUse) {
+          console.info("ecos-gl: use program " + id + " current=" + gl.getParameter(gl.CURRENT_PROGRAM));
+          st._loggedUse = true;
+        }
       } else {
+        if (!st._loggedMissing) { console.error("ecos-gl: missing program " + id + " known=[" + [...st.programs.keys()] + "]"); st._loggedMissing = true; }
         st.currentProgram = null;
+        gl.useProgram(null);
       }
     } else if (op === OP_CREATE_BUFFER) {
       const id = u();
@@ -327,19 +335,33 @@ export function applyGpu(canvas, bytes, onContextEvent) {
     } else if (op === OP_CREATE_FBO) {
       const id = u(), texId = u();
       const old = st.fbos.get(id);
-      if (old) gl.deleteFramebuffer(old.fbo);
+      if (old) {
+        if (old.depth) gl.deleteRenderbuffer(old.depth);
+        gl.deleteFramebuffer(old.fbo);
+      }
       const texEntry = st.textures.get(texId);
       const fbo = gl.createFramebuffer();
       const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      let depth = null;
       if (texEntry) {
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texEntry.tex, 0);
+        // Ecos: depth renderbuffer so shadow-map passes can depth-test.
+        depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        // Prefer 24-bit; fall back to 16-bit for SwiftShader / limited GL.
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24 || 0x81A6, texEntry.w, texEntry.h);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, texEntry.w, texEntry.h);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        }
       }
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         console.error("blood-gpu: framebuffer " + id + " incomplete");
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
-      st.fbos.set(id, { fbo, texId });
+      st.fbos.set(id, { fbo, texId, depth });
     } else if (op === OP_BIND_FBO) {
       const id = u();
       if (id === 0) {

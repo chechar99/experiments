@@ -376,3 +376,56 @@ pub struct PassDesc {
     pub target: RenderTargetId
     pub clear: bool
 }
+
+// ── Extensiones aditivas (2026-12-29, agente motor) ─────────────────────────
+// Solo se agregan helpers / constructores. Las firmas previas no cambian.
+
+/// Niebla exponencial estilo Three.js `FogExp2` (`density` ~ 1/metros).
+pub fn Fog.exp2(color: Color, density: f32) -> Fog {
+    Fog {
+        enabled: true,
+        color,
+        near: 0.0,
+        far: 0.0,
+        density,
+    }
+}
+
+/// Material Blinn-Phong con brillo controlable.
+pub fn MaterialDesc.blinn_phong(color: Color, shininess: f32) -> MaterialDesc {
+    MaterialDesc {
+        kind: .BlinnPhong,
+        color,
+        emissive: Color.rgb(0.0, 0.0, 0.0),
+        shininess,
+        metalness: 0.0,
+        roughness: 0.4,
+        cast_shadows: true,
+        receive_shadows: true,
+    }
+}
+
+/// Cámara en tercera persona: `target` es el punto a seguir (p. ej. Toki),
+/// `yaw`/`pitch` en radianes, `distance` en metros detrás del objetivo.
+pub fn Camera.third_person(
+    target: math.Vec3, yaw: f32, pitch: f32, distance: f32
+) -> Camera {
+    let cp = std.f32.cos(pitch)
+    let sp = std.f32.sin(pitch)
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    let dist = if distance < 0.5 { 0.5 } else { distance }
+    let offset = math.Vec3.new(sy * cp * dist, sp * dist, cy * cp * dist)
+    Camera {
+        eye: math.Vec3.add(target, offset),
+        target,
+        up: math.Vec3.Y,
+        fov_y: 0.95,
+        z_near: 0.15,
+        z_far: 250.0,
+    }
+}
+
+/// Stride de vértice del motor: pos3 + nrm3 + color3 (floats).
+pub const VERTEX_FLOATS: u64 = 9u64
+pub const VERTEX_STRIDE_BYTES: u32 = 36u32

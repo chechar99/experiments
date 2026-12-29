@@ -38,7 +38,7 @@ Resumen:
 - **Frame:** `Engine.render_frame(info, input, mut out) -> (u32, FrameOut)` codifica BWGL
 - **Audio:** `play_beep` / `FrameOut.beep` → host Web Audio
 - **HUD:** string UTF-8 en español vía `set_hud` / `FrameOut.hud`
-- **Extensión render:** `create_target`, `add_pass`, `TargetFormat`, `PassDesc`, `ShadowMode`, `Tonemap` (stub no-op hoy)
+- **Extensión render:** `create_target`, `add_pass`, `TargetFormat`, `PassDesc`, `ShadowMode` (`.Blob` / `.Map`), `Tonemap` / bloom (reservados)
 
 ## ABI WASM (host JS)
 
@@ -58,21 +58,27 @@ Más: `memory`, `blood_alloc`, `blood_free`, `__wasm_call_ctors`. **Zero-import*
 
 Glue permitido: `js/ecos-gl.js` (BWGL→WebGL2, depth on) y `js/ecos-host.js` (rAF, input, audio). Lógica de motor y juego = Blood.
 
-## Stub actual
+## Estado del motor (2026-12-29)
 
-- Clear color cielo + **un cubo Lambert** rotando.
-- Geometrías no-caja son placeholders (mismo VBO cubo) hasta el motor completo.
-- Sombras / fog / PBR / bloom / tonemap: API presente, sin efecto real.
-- El juego (`game/main.blood`) solo llama `install_stub_demo()` y reenvía el frame.
+Pedidos de `game/NEEDS.md` atendidos por el motor:
+
+1. **Sin rotación automática** de `objects[0]` en `render_frame`.
+2. **`create_terrain_mesh`** genera malla real (normales + vertex colors); `terrain_height` interpola.
+3. **Esfera / cilindro / cono / plano** tienen VBOs propios (ya no reusan el cubo).
+4. **`create_box(sx,sy,sz)`** respeta tamaños en la malla (el juego puede seguir escalando vía `Transform`).
+5. **Emissive** se suma en Lambert/Blinn/Unlit; **fog** exp2 por densidad; **sombras** `.Blob` (decal) o `.Map` (FBO color-depth + PCF).
+6. **Host:** `ecos-host.js` acepta `Instance` o `{ instance }` de `WebAssembly.instantiate`; `outCap` inicial 2 MiB (frames con terreno >256 KiB).
+
+Notas: el juego aún dibuja tiles proxy del valle (no adjunta el terrain mesh); puede cambiar sin tocar el motor. PBR/bloom/tonemap siguen reservados. `install_stub_demo()` queda como demo opcional del motor.
 
 ## Roadmap de features 3D y factibilidad en Blood hoy
 
 | Feature | Factibilidad | Notas |
 | --- | --- | --- |
 | Lambert / Blinn-Phong forward | Alta | Stub ya lo hace vía BWGL + GLSL en strings |
-| Heightmap + `terrain_height` | Alta | API lista; falta mesh real en el motor |
-| Blob shadows | Alta | Decals / quads en suelo |
-| Shadow maps / cascades | Media | Hace falta FBO+depth en el adapter JS (hoy BWGL de blood-web no expone depth attach); extensible en `ecos-gl.js` |
+| Heightmap + `terrain_height` | Alta | **Hecho** — mesh + query |
+| Blob shadows | Alta | **Hecho** — decals bajo objetos |
+| Shadow maps / cascades | Media | **Map básico** vía FBO+RGBA depth en `ecos-gl.js`; cascadas pendientes |
 | HDR + tone mapping | Media | `TargetFormat.Rgba16F` + pass final; adapter debe crear texturas float / blit |
 | Bloom / post | Media | Misma infraestructura de passes / fullscreen (BWGL ya tiene `draw_fullscreen`) |
 | PBR metallic-roughness | Media–alta en shaders; media en assets | Shaders en Blood-as-string OK; IBL/BRDF LUT = más trabajo de motor + textures |
@@ -87,11 +93,10 @@ Medido en esta máquina (Blood **0.0.26** `#9278c48e`, `wasm-ld` LLVM 18.1.3):
 
 | Métrica | Valor |
 | --- | --- |
-| `blood check` incremental (caché total) | **~5 ms** |
-| `blood check` tras editar `world.blood` | **~21 ms** |
-| `blood test` (2 tests) | **~0.59 s** |
-| `blood build` wasm `--opt z` (frío) | **~1.14 s** |
-| `dist/ecos.wasm` | **36 141 B** raw / **~15.7 KiB** gzip -9 |
+| `blood check` | ok (motor + juego) |
+| `blood test` | 4 passed |
+| `blood build` wasm `--opt z` (juego) | **~0.6–2.0 s** |
+| `dist/ecos.wasm` (valle + Toki) | **~78.7 KiB** raw / **~32.8 KiB** gzip -9 |
 | Imports WASM | **0** |
 
 ### Lo que gustó / ventajas concretas

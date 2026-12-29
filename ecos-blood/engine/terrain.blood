@@ -1,0 +1,145 @@
+/// Heightmap → malla con normales suavizadas + consulta de altura.
+namespace ecos.engine
+
+priv struct TerrainStore {
+    desc: TerrainDesc
+    samples: Vec<f32>
+}
+
+priv fn terrain_sample(t: TerrainStore, x: u32, z: u32) -> f32 {
+    let i = z.to_u64() * t.desc.res_x.to_u64() + x.to_u64()
+    if i >= t.samples.len() { return 0.0 }
+    t.samples[i]
+}
+
+priv fn terrain_height_at(t: TerrainStore, x: u32, z: u32) -> f32 {
+    terrain_sample(t, x, z) * t.desc.height_scale + t.desc.height_offset
+}
+
+/// Construye malla del terreno (pos+nrm+color). Color verde→tierra por pendiente.
+pub fn terrain_build_mesh(t: TerrainStore) -> Vec<f32> {
+    let desc = t.desc
+    if desc.res_x < 2u32 || desc.res_z < 2u32 { return [] }
+    let hx = desc.size_x * 0.5
+    let hz = desc.size_z * 0.5
+    let dx = desc.size_x / (desc.res_x.to_f32() - 1.0)
+    let dz = desc.size_z / (desc.res_z.to_f32() - 1.0)
+    let quads = (desc.res_x - 1u32).to_u64() * (desc.res_z - 1u32).to_u64()
+    let v = Vec.with_capacity<f32>(quads * 6u64 * VERTEX_FLOATS)
+
+    for zi in 0..(desc.res_z - 1u32) {
+        for xi in 0..(desc.res_x - 1u32) {
+            let x0 = -hx + xi.to_f32() * dx
+            let x1 = -hx + (xi + 1u32).to_f32() * dx
+            let z0 = -hz + zi.to_f32() * dz
+            let z1 = -hz + (zi + 1u32).to_f32() * dz
+            let y00 = terrain_height_at(t, xi, zi)
+            let y10 = terrain_height_at(t, xi + 1u32, zi)
+            let y01 = terrain_height_at(t, xi, zi + 1u32)
+            let y11 = terrain_height_at(t, xi + 1u32, zi + 1u32)
+
+            let n00 = terrain_normal(t, xi, zi, dx, dz)
+            let n10 = terrain_normal(t, xi + 1u32, zi, dx, dz)
+            let n01 = terrain_normal(t, xi, zi + 1u32, dx, dz)
+            let n11 = terrain_normal(t, xi + 1u32, zi + 1u32, dx, dz)
+
+            let c00 = terrain_color(n00, y00)
+            let c10 = terrain_color(n10, y10)
+            let c01 = terrain_color(n01, y01)
+            let c11 = terrain_color(n11, y11)
+
+            // tri 00-10-11
+            push_colored(mut v, x0, y00, z0, n00, c00)
+            push_colored(mut v, x1, y10, z0, n10, c10)
+            push_colored(mut v, x1, y11, z1, n11, c11)
+            // tri 00-11-01
+            push_colored(mut v, x0, y00, z0, n00, c00)
+            push_colored(mut v, x1, y11, z1, n11, c11)
+            push_colored(mut v, x0, y01, z1, n01, c01)
+        }
+    }
+    v
+}
+
+priv fn push_colored(
+    mut v: Vec<f32>,
+    x: f32, y: f32, z: f32,
+    n: math.Vec3,
+    c: Color,
+) {
+    v.push(x); v.push(y); v.push(z)
+    v.push(n.x); v.push(n.y); v.push(n.z)
+    v.push(c.r); v.push(c.g); v.push(c.b)
+}
+
+priv fn terrain_normal(t: TerrainStore, x: u32, z: u32, dx: f32, dz: f32) -> math.Vec3 {
+    let x0 = if x > 0u32 { x - 1u32 } else { x }
+    let x1 = if x + 1u32 < t.desc.res_x { x + 1u32 } else { x }
+    let z0 = if z > 0u32 { z - 1u32 } else { z }
+    let z1 = if z + 1u32 < t.desc.res_z { z + 1u32 } else { z }
+    let hx = (terrain_height_at(t, x1, z) - terrain_height_at(t, x0, z)) / ((x1 - x0).to_f32() * dx + 0.0001)
+    let hz = (terrain_height_at(t, x, z1) - terrain_height_at(t, x, z0)) / ((z1 - z0).to_f32() * dz + 0.0001)
+    // normal ≈ (-dh/dx, 1, -dh/dz)
+    math.Vec3.new(-hx, 1.0, -hz).normalize_or_zero()
+}
+
+priv fn terrain_color(n: math.Vec3, y: f32) -> Color {
+    let slope = 1.0 - std.f32.clamp(n.y, 0.0, 1.0)
+    let grass = Color.rgb(0.35, 0.55, 0.28)
+    let dirt = Color.rgb(0.45, 0.36, 0.22)
+    let rock = Color.rgb(0.55, 0.52, 0.48)
+    let base = Color {
+        r: grass.r + (dirt.r - grass.r) * slope,
+        g: grass.g + (dirt.g - grass.g) * slope,
+        b: grass.b + (dirt.b - grass.b) * slope,
+        a: 1.0,
+    }
+    let high = std.f32.clamp((y - 2.0) / 8.0, 0.0, 1.0)
+    Color {
+        r: base.r + (rock.r - base.r) * high,
+        g: base.g + (rock.g - base.g) * high,
+        b: base.b + (rock.b - base.b) * high,
+        a: 1.0,
+    }
+}
+
+pub fn terrain_query_height(t: TerrainStore, x: f32, z: f32) -> f32 {
+    let desc = t.desc
+    let hx = desc.size_x * 0.5
+    let hz = desc.size_z * 0.5
+    let u = (x + hx) / desc.size_x
+    let v = (z + hz) / desc.size_z
+    if u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0 {
+        return desc.height_offset
+    }
+    let fx = u * (desc.res_x.to_f32() - 1.0)
+    let fz = v * (desc.res_z.to_f32() - 1.0)
+    let x0 = fx.to_u32()
+    let z0 = fz.to_u32()
+    let x1 = if x0 + 1u32 < desc.res_x { x0 + 1u32 } else { x0 }
+    let z1 = if z0 + 1u32 < desc.res_z { z0 + 1u32 } else { z0 }
+    let tx = fx - x0.to_f32()
+    let tz = fz - z0.to_f32()
+    let s00 = terrain_sample(t, x0, z0)
+    let s10 = terrain_sample(t, x1, z0)
+    let s01 = terrain_sample(t, x0, z1)
+    let s11 = terrain_sample(t, x1, z1)
+    let s0 = s00 + (s10 - s00) * tx
+    let s1 = s01 + (s11 - s01) * tx
+    let s = s0 + (s1 - s0) * tz
+    s * desc.height_scale + desc.height_offset
+}
+
+test "terrain_flat_mesh" {
+    let t = TerrainStore {
+        desc: TerrainDesc {
+            res_x: 3u32, res_z: 3u32,
+            size_x: 10.0, size_z: 10.0,
+            height_scale: 1.0, height_offset: 0.0,
+        },
+        samples: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    }
+    let m = terrain_build_mesh(t)
+    assert m.len() == 4u64 * 6u64 * VERTEX_FLOATS
+    assert terrain_query_height(t, 0.0, 0.0) == 1.0
+}
